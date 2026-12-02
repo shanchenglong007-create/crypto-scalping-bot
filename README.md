@@ -1,0 +1,94 @@
+# crypto-scalping-bot
+
+Binance USDT 永续合约全自动短线实盘机器人：WebSocket 实时行情 + 盘口剥头皮 + 硬风控。Node.js，唯一依赖 `ws`。
+
+> **风险提示（先读完再跑）：高倍杠杆可能在几分钟内亏光本金。** 本程序是实盘程序，点开始就会用真钱下单。先用小资金（例如 10 USDT/笔）试跑，确认止损、熔断、一键全平均正常后再放大。作者不对亏损负责。
+
+## 1. 这是什么、不是什么
+
+- 是：从零新建的实盘短线机器人。用户 GitHub 账号 `shanchenglong007-create` 下原来只有一个仓库 `mimibot-wechat-group`，里面只有一个 README.md，**没有任何交易机器人代码**。所以本次任务没有旧交易代码可重构，“删除冗余清单”是：**无可删的旧交易代码**（无模拟撮合、无假回测可删）；本仓库从零建，只保留实盘必需模块。不要把本仓库和咪咪Bot 仓库混在一起。
+- 不是：模拟盘。本仓库没有任何假撮合、假回测演示。没有 Key 就只自检后退出，绝不交易。
+
+## 2. 参考来源（2026-12-02 GitHub 检索）
+
+| 项目 | 星数 | 更新 | 借鉴点 |
+|---|---|---|---|
+| freqtrade/freqtrade | 57,453 | 2026-12-02 | 策略与风控分离、逐仓/杠杆/止损的配置化、回测与实盘同策略 |
+| nautechsystems/nautilus_trader | 31,977 | 2026-12-02 | Rust 原生确定性事件驱动架构：行情事件 -> 信号 -> 订单，单线程事件循环防竞态 |
+| hummingbot/hummingbot | 21,464 | 2026-12-02 | 高频做市/盘口微结构、Post-Only Maker 挂单降手续费、断线重连与状态同步 |
+| Superalgos/Superalgos | 5,832 | 2026-12-01 | 多服务器部署、策略可视化思路（本仓库只取极简面板，不取复杂图表） |
+| Haehnchen/crypto-trading-bot | 3,552 | 2026-12-01 | JS/TS + WebSocket 接多交易所的写法 |
+| iterativv/NostalgiaForInfinity | 3,550 | 2026-11-30 | freqtrade 策略示例：波动率、放量、追踪止盈的组合思路 |
+| freqtrade-ultimate（titouannwtt） | 28 | 2026-11-02 | 清算检测（liquidation detection）的思路，用于插针反抽策略 |
+
+以下精确短语检索在 GitHub 仓库搜索返回 0 条（已如实记录，未编造）：
+`"orderbook imbalance" crypto bot websocket`、`"binance futures" scalping bot websocket`、`"volatility breakout" crypto futures bot`、`high frequency trading crypto websocket maker`。盘口失衡逻辑参考 hummingbot 的做市盘口思想与 freqtrade-ultimate 的清算检测思路自行实现，见 `src/strategies.js`。
+
+## 3. 架构
+
+```
+行情 WS (AggTrade + Depth20 + MarkPrice) ─┐
+                                          ├─> src/market.js（K线合成/ATR/CVD/盘口失衡）
+用户数据流（订单成交/仓位） ──────────────┘
+        │
+        ▼
+src/strategies.js（breakout / obi / wick / combo）
+        │
+        ▼
+src/risk.js（逐仓/按止损算张数/熔断/冷静期/幂等）── 绕不过，引擎调用前必过
+        │
+        ▼
+src/engine.js（挂单开仓 GTX → 成交后立刻提交服务端止损+止盈 → 追踪止盈 → 紧急全平）
+        │
+        ▼
+src/exchange.js（REST 签名下单/对账 + WS，启动时只拉一次规格与账户）
+src/server.js（本地极简面板 http://127.0.0.1:8080）
+```
+
+- 数据与执行全走 WebSocket，REST 只在启动对账、放杠杆、设逐仓、下单/撤单时用，不做行情轮询。
+- 同一时间只持一仓、只发一个在途订单；`clientOrderId` 全局去重，防重复开仓。
+
+## 4. 策略（1m~5m，可切换或组合，不用均线金叉死叉）
+
+1. `breakout` 波动率突破 + 放量动量：横盘压缩（区间 < 1.2×ATR）后放量（量比 ≥1.8）突破前 5 根 1m 高/低点，顺势吃主升段；止损 1.5×ATR，止盈 2 倍止损。
+2. `obi` 盘口失衡剥头皮：前 10 档失衡绝对值 ≥0.35 且主动成交同向，Post-Only（GTX）挂单吃价差，止损 0.12%、止盈 0.18%。
+3. `wick` 极端插针/清算反抽：5m 偏离均值 >2×ATR 且当根 1m 长影线，快进快出，止损 0.2%、止盈 0.3%。
+4. `combo` 组合：任一策略出信号即执行（突破优先）。
+
+## 5. 硬风控（底层强绑定）
+
+- 强制逐仓：启动自检时设 `ISOLATED` + 杠杆，失败直接退出。
+- 按止损距离动态算张数：`min(允许亏/止损距离，单笔投入×杠杆/价格)`，再按步长/最小名义值修正。
+- 服务端硬止损：成交后立刻提交 `STOP_MARKET` 止损单 + `TAKE_PROFIT_MARKET` 止盈单（`closePosition`），本地断网/崩溃后交易所仍执行。
+- 追踪止盈：浮盈达 0.15% 后把止损提到保本以上（保本 + 一半浮盈）。
+- 单日熔断：当日已实现亏损 ≤ -`DAILY_MAX_LOSS_USDT` 自动停机锁仓，当天不再开新单。
+- 连续止损冷静期：连续 3 次止损后暂停 15 分钟。
+- WS 断线自动重连（指数退避，上限 30 秒），重连后 REST 对账仓位与挂单。
+- 挂单 10 秒未成交自动撤单，避免悬单。
+
+## 6. 启动
+
+```bash
+npm install
+cp .env.example .env   # 填入你自己的 Binance 合约实盘 Key/Secret
+npm start
+# 打开 http://127.0.0.1:8080 ，点“开始全自动实盘”才交易
+```
+
+启动即自检：公共连通、Key 有效、账户权益、逐仓+杠杆、当日已实现盈亏。缺 Key 或自检失败直接退出，不交易。
+
+面板只留 4 个区域：① 开始/暂停开新单 ② 红色紧急全平+撤单 ③ 参数栏（交易对、策略、杠杆、单笔投入/最大止损/单日熔断）④ 状态栏（净值、持仓与强平价、浮盈亏、今日盈亏、熔断状态、API 延迟）。
+
+API 权限建议：只开合约交易，不开提现、不开划转，IP 白名单只填运行本程序的机器。Key 泄露后立即在 Binance 后台删除重建，**不要把 Key 发给任何人、不要贴进聊天、截图、仓库 Issue**。
+
+## 7. 文件清单
+
+- `package.json`（唯一依赖 `ws`）、`src/index.js`（入口+自检）
+- `src/config.js`、`src/exchange.js`、`src/market.js`、`src/risk.js`、`src/strategies.js`、`src/engine.js`、`src/server.js`
+- `.env.example`（空模板）、`.gitignore`（`.env`、`node_modules/` 不进仓库）
+
+## 8. 已知限制
+
+- 只支持 Binance USDT 永续单交易对、单仓；不支持多币同时跑（多币请多开进程、不同端口与不同 Key）。
+- 追踪止盈通过撤单重提实现，极端行情下可能滑点；服务端止损单是最后一道防线。
+- 本程序不在中国大陆 IP 上保证可用，Binance 可能按地区限制服务（`Service unavailable from a restricted location` 时换出口 IP）。

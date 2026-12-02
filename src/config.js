@@ -1,0 +1,43 @@
+'use strict';
+// 配置：只读本地 .env，不含任何真实密钥。缺 Key 时程序只做自检后退出，绝不交易。
+const fs = require('fs');
+const path = require('path');
+
+function loadEnv() {
+  const out = {};
+  const p = path.join(__dirname, '..', '.env');
+  if (fs.existsSync(p)) {
+    for (const line of fs.readFileSync(p, 'utf8').split('\n')) {
+      const s = line.trim();
+      if (!s || s.startsWith('#')) continue;
+      const i = s.indexOf('=');
+      if (i > 0) out[s.slice(0, i).trim()] = s.slice(i + 1).trim();
+    }
+  }
+  return { ...process.env, ...out };
+}
+
+const env = loadEnv();
+function num(name, def) { const v = Number(env[name]); return Number.isFinite(v) ? v : def; }
+
+const config = {
+  apiKey: env.BINANCE_API_KEY || '',
+  apiSecret: env.BINANCE_API_SECRET || '',
+  symbol: (env.SYMBOL || 'BTCUSDT').toUpperCase(),
+  strategy: (env.STRATEGY || 'combo').toLowerCase(), // breakout | obi | wick | combo
+  leverage: Math.max(1, Math.min(125, num('LEVERAGE', 10))),
+  perTradeUsdt: Math.max(1, num('PER_TRADE_USDT', 10)),
+  maxLossUsdt: Math.max(0.5, num('MAX_LOSS_USDT', 5)),
+  dailyMaxLossUsdt: Math.max(1, num('DAILY_MAX_LOSS_USDT', 20)),
+  cooldownLosses: Math.max(1, num('COOLDOWN_LOSSES', 3)),
+  cooldownMinutes: Math.max(1, num('COOLDOWN_MINUTES', 15)),
+  trailTriggerPct: num('TRAIL_TRIGGER_PCT', 0.15), // 浮盈达 0.15% 启动追踪止盈
+  trailStepPct: num('TRAIL_STEP_PCT', 0.05),
+  port: num('PORT', 8080),
+  restBase: 'https://fapi.binance.com',
+  wsBase: 'wss://fstream.binance.com',
+};
+
+if (!['breakout', 'obi', 'wick', 'combo'].includes(config.strategy)) config.strategy = 'combo';
+
+module.exports = { config };
