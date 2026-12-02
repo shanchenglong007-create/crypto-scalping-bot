@@ -26,7 +26,7 @@ async function main() {
       if (saved.dailyMaxLossUsdt) config.dailyMaxLossUsdt = saved.dailyMaxLossUsdt;
     } catch {}
   }
-  console.log('crypto-scalping-bot 启动：' + config.symbol + ' 策略=' + config.strategy + ' 杠杆=' + config.leverage + 'x 逐仓');
+  console.log('crypto-scalping-bot 启动：' + config.symbol + ' 策略=' + config.strategy + ' 杠杆=' + config.leverage + 'x 统一账户');
   if (!config.apiKey || !config.apiSecret) {
     // 无 Key 模式：只开控盘面板，不连交易所、不交易。面板显示“未填 API Key”，
     // 供空间（经中继）直接连这个面板查看/改参数；填好 Key 重启后才可开始实盘。
@@ -95,7 +95,7 @@ async function main() {
     return;
   }
   engine.equity = check.equity;
-  console.log(`自检通过：服务器延迟 ${check.latencyMs}ms 账户权益 ${check.equity.toFixed(2)} USDT 现有持仓 ${check.positions.length} 个（已设逐仓 ${config.leverage}x）`);
+  console.log(`自检通过：服务器延迟 ${check.latencyMs}ms 账户权益 ${check.equity.toFixed(2)} USDT 现有持仓 ${check.positions.length} 个（杠杆 ${config.leverage}x，统一账户组合保证金）`);
   if (check.positions.length > 0) {
     console.log('警告：账户已有持仓，引擎将先对账托管，暂停开新单直到你点开始并确认。');
     engine.pauseNew = true;
