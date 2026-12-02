@@ -32,6 +32,9 @@ class Market {
         this.lastMsgAt = Date.now();
         if (m.e === 'trade') {
           const p = Number(m.p), q = Number(m.q);
+          // 坏价过滤：与上一根 K 线收盘价偏离超 3% 的逐笔直接丢掉，防止异常价污染 K 线与 ATR
+          const lastC = this.candles1m[this.candles1m.length - 1];
+          if (lastC && lastC.close > 0 && Math.abs(p - lastC.close) / lastC.close > 0.03) return;
           this.price = p; this.markPrice = p; // 标记价流不通，用最新成交价代替
           this.cvd += m.m ? -q : q; // m=true 表示买方是 maker，即主动卖
           this.trades1m.push({ t: m.T, price: p, qty: q });

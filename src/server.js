@@ -72,6 +72,7 @@ function startServer(engine) {
     if (url.pathname === '/api/status') return send(200, engine.status());
     if (req.method === 'POST' && url.pathname === '/api/start') { await engine.start(); return send(200, { ok: true }); }
     if (req.method === 'POST' && url.pathname === '/api/pause') { engine.pause(); return send(200, { ok: true }); }
+    if (req.method === 'POST' && url.pathname === '/api/resume') { if (engine.resumeNew) engine.resumeNew(); return send(200, { ok: true }); }
     if (req.method === 'POST' && url.pathname === '/api/panic') { await engine.emergencyClose(); return send(200, { ok: true }); }
     if (req.method === 'POST' && url.pathname === '/api/config') {
       let body = '';

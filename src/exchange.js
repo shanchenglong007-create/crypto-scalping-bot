@@ -16,12 +16,13 @@ function sign(query, secret) {
   return crypto.createHmac('sha256', secret).update(query).digest('hex');
 }
 
-function rest(method, path, params = {}, signed = false, base) {
+function rest(method, path, params = {}, signed = false, base, timeOffset) {
   return new Promise((resolve, reject) => {
     let qs = new URLSearchParams(params).toString();
     const headers = { 'Content-Type': 'application/x-www-form-urlencoded' };
     if (signed) {
-      qs += (qs ? '&' : '') + 'timestamp=' + Date.now();
+      // 用币安服务器时间签名，避免本机时钟漂移报 -1021
+      qs += (qs ? '&' : '') + 'timestamp=' + (Date.now() + (timeOffset || 0));
       qs += '&signature=' + sign(qs, config.apiSecret);
       headers['X-MBX-APIKEY'] = config.apiKey;
     }
@@ -46,11 +47,13 @@ class Exchange {
     this.symbolInfos = {}; // symbol -> {stepSize, tickSize, minQty, maxQty, minNotional}
     this.listenKey = null;
     this.latencyMs = null;
+    this.hedgeMode = false;
+    this.timeOffset = 0;
   }
   symbolInfo(symbol) { return this.symbolInfos[(symbol || config.symbol).toUpperCase()]; }
   async loadSymbolInfo(symbols) {
     const list = Array.isArray(symbols) ? symbols : [symbols || config.symbol];
-    const { body } = await rest('GET', '/fapi/v1/exchangeInfo', {}, false, config.publicBase);
+    const { body } = await this._rest('GET', '/fapi/v1/exchangeInfo', {}, false, config.publicBase);
     for (const symbol of list) {
       const s = (body.symbols || []).find((x) => x.symbol === symbol && x.contractType === 'PERPETUAL');
       if (!s) { console.log('跳过 ' + symbol + '：币安没有该永续合约'); continue; }
@@ -66,77 +69,110 @@ class Exchange {
     }
     return this.symbolInfos;
   }
-  roundQty(q, symbol) { const info = this.symbolInfo(symbol); if (!info) return 0; return Math.floor(q / info.stepSize) * info.stepSize; }
-  roundPrice(p, symbol) { const info = this.symbolInfo(symbol); if (!info) return p; return Math.floor(p / info.tickSize) * info.tickSize; }
+  roundQty(q, symbol) {
+    const info = this.symbolInfo(symbol); if (!info || !Number.isFinite(q)) return 0;
+    // 必须按 quantityPrecision 定死小数位，否则 0.059000000000000004 这类浮点尾巴会报 -1111
+    return Number((Math.floor(q / info.stepSize) * info.stepSize).toFixed(info.quantityPrecision));
+  }
+  roundPrice(p, symbol) {
+    const info = this.symbolInfo(symbol); if (!info || !Number.isFinite(p)) return p;
+    return Number((Math.floor(p / info.tickSize) * info.tickSize).toFixed(info.pricePrecision));
+  }
+  async syncTime() {
+    try {
+      const { body } = await this._rest('GET', '/fapi/v1/time', {}, false, config.publicBase);
+      this.timeOffset = Number(body.serverTime || 0) - Date.now();
+      if (Math.abs(this.timeOffset) > 1000) console.log('时钟偏差 ' + this.timeOffset + 'ms，已按币安服务器时间对齐');
+    } catch {}
+  }
+  _rest(method, path, params = {}, signed = false, base) { return rest(method, path, params, signed, base, this.timeOffset); }
   async selfCheck() {
     // 1. 公共连通 2. API Key 有效 3. 账户权益 4. 杠杆
     // PAPI 统一账户没有逐仓切换（组合保证金全仓模式），只设杠杆。
-    const t = await rest('GET', '/fapi/v1/time', {}, false, config.publicBase);
+    await this.syncTime();
+    const t = await this._rest('GET', '/fapi/v1/time', {}, false, config.publicBase);
     this.latencyMs = t.latencyMs;
-    const acct = await rest('GET', '/papi/v1/account', {}, true);
+    const acct = await this._rest('GET', '/papi/v1/account', {}, true);
     const equity = Number(acct.body.accountEquity || 0);
-    const acc = await rest('GET', '/papi/v1/um/account', {}, true);
+    const acc = await this._rest('GET', '/papi/v1/um/account', {}, true);
     const positions = (acc.body.positions || []).filter((p) => Number(p.positionAmt) !== 0);
+    // 持仓模式：账户若是双向持仓（Hedge），下单必须带 positionSide，否则报 -4061。
+    // 先尝试切回单向持仓；有持仓时币安不让切，切失败就保持双向，下单时带 positionSide。
+    try {
+      const dual = await this._rest('GET', '/papi/v1/um/positionSide/dual', {}, true);
+      this.hedgeMode = !!dual.body.dualSidePosition;
+      if (this.hedgeMode) {
+        await this._rest('POST', '/papi/v1/um/positionSide/dual', { dualSidePosition: 'false' }, true);
+        this.hedgeMode = false;
+        console.log('持仓模式已切回单向持仓');
+      }
+    } catch (e) {
+      console.log('持仓模式保持双向（有持仓时切不了单向），下单将带 positionSide：' + e.message);
+    }
     // 扫描列表里的币逐个设杠杆
     for (const sym of config.symbols) {
-      await rest('POST', '/papi/v1/um/leverage', { symbol: sym, leverage: config.leverage }, true).catch((e) => {
+      await this._rest('POST', '/papi/v1/um/leverage', { symbol: sym, leverage: config.leverage }, true).catch((e) => {
         console.log('设杠杆跳过 ' + sym + '：' + e.message);
       });
     }
     return { serverTime: t.body.serverTime, equity, positions };
   }
   async placeOrder(o) {
-    // o: {symbol, side, type, quantity, price?, stopPrice?, closePosition?, timeInForce?, reduceOnly?, clientOrderId}
-    const p = { symbol: o.symbol || config.symbol, side: o.side, type: o.type, quantity: o.quantity, newClientOrderId: o.clientOrderId, recvWindow: 5000 };
+    // o: {symbol, side, type, quantity, price?, stopPrice?, closePosition?, timeInForce?, reduceOnly?, clientOrderId, positionSide?}
+    const p = { symbol: o.symbol || config.symbol, side: o.side, type: o.type, quantity: o.quantity, newClientOrderId: o.clientOrderId, recvWindow: 10000 };
+    if (this.hedgeMode) {
+      // 双向持仓：开仓 BUY=做多、SELL=做空；平仓/止损止盈必须带所平仓位的方向
+      p.positionSide = o.positionSide || (o.side === 'BUY' ? 'LONG' : 'SHORT');
+    }
     if (o.price != null) p.price = o.price;
     if (o.stopPrice != null) p.stopPrice = o.stopPrice;
     if (o.closePosition) p.closePosition = 'true';
     if (o.timeInForce) p.timeInForce = o.timeInForce;
     if (o.reduceOnly) p.reduceOnly = 'true';
-    const { body } = await rest('POST', '/papi/v1/um/order', p, true);
+    const { body } = await this._rest('POST', '/papi/v1/um/order', p, true);
     return body;
   }
   async cancelAll(symbol) {
     // 不传 symbol 时逐个取消扫描列表里各币的挂单（PAPI 要求带 symbol）
     const syms = symbol ? [symbol] : config.symbols;
     for (const sym of syms) {
-      await rest('DELETE', '/papi/v1/um/allOpenOrders', { symbol: sym }, true).catch(() => {});
+      await this._rest('DELETE', '/papi/v1/um/allOpenOrders', { symbol: sym }, true).catch(() => {});
     }
     return { ok: true };
   }
   async getPosition(symbol) {
     const sym = symbol || config.symbol;
-    const { body } = await rest('GET', '/papi/v1/um/positionRisk', { symbol: sym }, true);
+    const { body } = await this._rest('GET', '/papi/v1/um/positionRisk', { symbol: sym }, true);
     const p = (body || []).find((x) => x.symbol === sym) || {};
     return { symbol: sym, amt: Number(p.positionAmt || 0), entry: Number(p.entryPrice || 0), liq: Number(p.liquidationPrice || 0), unRealized: Number(p.unRealizedProfit || 0), leverage: Number(p.leverage || 0) };
   }
   async getAllPositions() {
-    const { body } = await rest('GET', '/papi/v1/um/account', {}, true);
+    const { body } = await this._rest('GET', '/papi/v1/um/account', {}, true);
     return (body.positions || []).filter((p) => Number(p.positionAmt) !== 0).map((p) => ({
       symbol: p.symbol, amt: Number(p.positionAmt || 0), entry: Number(p.entryPrice || 0),
       liq: 0, unRealized: Number(p.unrealizedProfit || 0), leverage: Number(p.leverage || 0),
     }));
   }
   async getOpenOrders(symbol) {
-    const { body } = await rest('GET', '/papi/v1/um/openOrders', symbol ? { symbol } : {}, true);
+    const { body } = await this._rest('GET', '/papi/v1/um/openOrders', symbol ? { symbol } : {}, true);
     return body || [];
   }
   async getDailyRealized() {
     // 当日已实现盈亏（incomeType=REALIZED_PNL），用于熔断
     const start = new Date(); start.setHours(0, 0, 0, 0);
-    const { body } = await rest('GET', '/papi/v1/um/income', { incomeType: 'REALIZED_PNL', startTime: start.getTime(), limit: 100 }, true);
+    const { body } = await this._rest('GET', '/papi/v1/um/income', { incomeType: 'REALIZED_PNL', startTime: start.getTime(), limit: 100 }, true);
     return (body || []).reduce((s, x) => s + Number(x.income || 0), 0);
   }
   // 用户数据流：订单成交、仓位变化。listenKey 每 30 分钟续租一次。
   async startUserStream(onEvent) {
-    const { body } = await rest('POST', '/papi/v1/listenKey', {}, true);
+    const { body } = await this._rest('POST', '/papi/v1/listenKey', {}, true);
     this.listenKey = body.listenKey;
     const ws = new WebSocket(config.wsBase + '/ws/' + this.listenKey);
     ws.on('message', (d) => { try { onEvent(JSON.parse(d.toString())); } catch {} });
     ws.on('error', () => {});
     const keep = setInterval(() => {
       if (!this.listenKey) { clearInterval(keep); return; }
-      rest('PUT', '/papi/v1/listenKey', {}, true).catch(() => {});
+      this._rest('PUT', '/papi/v1/listenKey', {}, true).catch(() => {});
     }, 30 * 60 * 1000);
     ws.on('close', () => clearInterval(keep));
     return ws;

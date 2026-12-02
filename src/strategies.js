@@ -16,7 +16,8 @@ function breakout(m) {
   const volRatio = m.volumeRatio();
   // 压缩：最近 5 根波动区间小于 ATR 的 1.2 倍；放量：量比 ≥ 1.8
   if (range > m.atr1m * 1.2 || volRatio < 1.8) return null;
-  const stopPct = Math.max(0.0015, (m.atr1m / m.price) * 1.5);
+  // 止损距离封顶 1%：ATR 被异常 K 线撑大时（如 BTC ATR 4328）止损会大到开不出单
+  const stopPct = Math.min(0.01, Math.max(0.0015, (m.atr1m / m.price) * 1.5));
   if (last.close > hi) return { side: 'BUY', stopPct, takePct: stopPct * 2, score: Math.min(1, volRatio / 3), reason: `突破 ${hi.toFixed(2)} 放量 ${volRatio.toFixed(1)}x` };
   if (last.close < lo) return { side: 'SELL', stopPct, takePct: stopPct * 2, score: Math.min(1, volRatio / 3), reason: `跌破 ${lo.toFixed(2)} 放量 ${volRatio.toFixed(1)}x` };
   return null;

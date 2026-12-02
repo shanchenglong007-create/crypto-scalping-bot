@@ -27,6 +27,7 @@ class Engine {
     this.trailingStop = null;  // 已提至保本以上的追踪止损价
     this.entryOrderId = null;
     this.log = [];
+    this.failUntil = {}; // symbol -> 时间戳，开仓失败后 60 秒内不再对该币重复下单（防日志刷屏）
     this.startedAt = Date.now();
   }
   marketFor(symbol) { return this.markets.get(symbol); }
@@ -71,7 +72,7 @@ class Engine {
     for (const p of this.positions.filter((x) => this.markets.has(x.symbol))) {
       const side = p.amt > 0 ? 'SELL' : 'BUY';
       const cid = this.risk.newClientId('panic');
-      await this.ex.placeOrder({ symbol: p.symbol, side, type: 'MARKET', quantity: Math.abs(p.amt), reduceOnly: true, clientOrderId: cid }).catch((e) => this.note('全平 ' + p.symbol + ' 失败：' + e.message));
+      await this.ex.placeOrder({ symbol: p.symbol, side, type: 'MARKET', quantity: Math.abs(p.amt), reduceOnly: true, positionSide: p.amt > 0 ? 'LONG' : 'SHORT', clientOrderId: cid }).catch((e) => this.note('全平 ' + p.symbol + ' 失败：' + e.message));
       this.note('已市价全平 ' + p.symbol + ' ' + p.amt);
     }
     await this.sync();
@@ -84,10 +85,11 @@ class Engine {
     if (this.position.amt !== 0) return; // 同一时间只持一个机器人仓
     const gate = this.risk.canOpen();
     if (!gate.ok) { this.lastSignal = gate.why; return; }
-    // 扫盘选币：所有行情攒够的币都算信号，分数最高的胜出
+    // 扫盘选币：所有行情攒够的币都算信号，分数最高的胜出；刚开仓失败的币 60 秒内跳过
     let best = null;
     for (const [sym, m] of this.markets) {
       if (!m.ready()) continue;
+      if ((this.failUntil[sym] || 0) > Date.now()) continue;
       const sig = evaluate(m, config.strategy);
       if (!sig) continue;
       const score = sig.score || 0;
@@ -99,9 +101,18 @@ class Engine {
   }
   async _open(sig, m) {
     const sym = m.symbolUpper;
+    // 下单前再对账一次：扫描列表里已有任何持仓就不开新单（防对账失败时误判为空仓）
+    try {
+      const live = await this.ex.getAllPositions();
+      if (live.some((x) => this.markets.has(x.symbol))) { this.note('下单前对账发现已有持仓，放弃开新单'); return; }
+    } catch {}
     const price = m.price;
     const qty = this.risk.sizeFor(price, sig.stopPct, this.ex, sym);
-    if (!qty || qty <= 0) { this.note(sym + ' 开仓量为 0（止损距离/最小名义值不满足），放弃'); return; }
+    if (!qty || qty <= 0) {
+      this.failUntil[sym] = Date.now() + 60000;
+      this.note(`${sym} 开仓量为 0，放弃（价 ${price} 止损 ${(sig.stopPct * 100).toFixed(2)}% 单笔 ${config.perTradeUsdt}U 杠杆 ${config.leverage}x，60 秒内不再试该币）`);
+      return;
+    }
     const cid = this.risk.newClientId('open');
     if (!cid) return;
     this.risk.inFlight = true;
@@ -121,7 +132,8 @@ class Engine {
       if (still) { await this.ex.cancelAll(sym); this.note(sym + ' 挂单 10 秒未成交，已撤单'); return; }
       await this._afterFill(sig, qty, price, m);
     } catch (e) {
-      this.note(sym + ' 开仓失败：' + e.message);
+      this.failUntil[sym] = Date.now() + 60000;
+      this.note(sym + ' 开仓失败：' + e.message + '（60 秒内不再试该币）');
     } finally {
       this.risk.inFlight = false;
     }
@@ -140,8 +152,8 @@ class Engine {
     const stopPx = this.ex.roundPrice(long ? entry * (1 - sig.stopPct) : entry * (1 + sig.stopPct), sym);
     const takePx = this.ex.roundPrice(long ? entry * (1 + sig.takePct) : entry * (1 - sig.takePct), sym);
     const stopSide = long ? 'SELL' : 'BUY';
-    await this.ex.placeOrder({ symbol: sym, side: stopSide, type: 'STOP_MARKET', stopPrice: stopPx, closePosition: true, clientOrderId: this.risk.newClientId('sl') });
-    await this.ex.placeOrder({ symbol: sym, side: stopSide, type: 'TAKE_PROFIT_MARKET', stopPrice: takePx, closePosition: true, clientOrderId: this.risk.newClientId('tp') });
+    await this.ex.placeOrder({ symbol: sym, side: stopSide, type: 'STOP_MARKET', stopPrice: stopPx, closePosition: true, positionSide: long ? 'LONG' : 'SHORT', clientOrderId: this.risk.newClientId('sl') });
+    await this.ex.placeOrder({ symbol: sym, side: stopSide, type: 'TAKE_PROFIT_MARKET', stopPrice: takePx, closePosition: true, positionSide: long ? 'LONG' : 'SHORT', clientOrderId: this.risk.newClientId('tp') });
     this.trailingStop = null;
     this.note(`${sym} 已提交服务端止损 ${stopPx} / 止盈 ${takePx}（仓 ${full.amt} @${entry}）`);
   }
@@ -165,7 +177,7 @@ class Engine {
       await this.ex.cancelAll(this.activeSymbol);
       const stopSide = long ? 'SELL' : 'BUY';
       const stopPx = this.ex.roundPrice(newStop, this.activeSymbol);
-      await this.ex.placeOrder({ symbol: this.activeSymbol, side: stopSide, type: 'STOP_MARKET', stopPrice: stopPx, closePosition: true, clientOrderId: this.risk.newClientId('tsl') });
+      await this.ex.placeOrder({ symbol: this.activeSymbol, side: stopSide, type: 'STOP_MARKET', stopPrice: stopPx, closePosition: true, positionSide: long ? 'LONG' : 'SHORT', clientOrderId: this.risk.newClientId('tsl') });
       this.trailingStop = stopPx;
       this.note('追踪止盈：' + this.activeSymbol + ' 止损提至 ' + stopPx);
     } catch (e) { this.note('追踪止盈失败：' + e.message); }
