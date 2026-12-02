@@ -33,6 +33,8 @@ class Engine {
     this.entryOrderId = null;
     this.log = [];
     this.failUntil = {}; // symbol -> 时间戳，开仓失败后 60 秒内不再对该币重复下单（防日志刷屏）
+    this._ticking = false; // tick 防重入：_open 要等 10 秒，500ms 一次的定时器会重叠跑
+    this.opening = new Set(); // 正在开仓中的币，防同一币重复下单
     this.startedAt = Date.now();
   }
   marketFor(symbol) { return this.markets.get(symbol); }
@@ -127,6 +129,11 @@ class Engine {
   }
   async tick() {
     if (!this.running) return;
+    if (this._ticking) return; // 上一轮还没跑完（开仓要等 10 秒），跳过本轮
+    this._ticking = true;
+    try { await this._tickInner(); } finally { this._ticking = false; }
+  }
+  async _tickInner() {
     // 追踪止盈 + 持仓保护对账：每个机器人仓单独处理
     await this._trailing();
     await this._ensureProtection();
@@ -166,6 +173,12 @@ class Engine {
     }
   }
   async _open(sig, m) {
+    const sym = m.symbolUpper;
+    if (this.opening.has(sym)) return;
+    this.opening.add(sym);
+    try { await this._openInner(sig, m); } finally { this.opening.delete(sym); }
+  }
+  async _openInner(sig, m) {
     const sym = m.symbolUpper;
     // 下单前再对账一次：该币已有持仓就不重复开
     try {
