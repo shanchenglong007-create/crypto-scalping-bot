@@ -28,9 +28,33 @@ async function main() {
   }
   console.log('crypto-scalping-bot 启动：' + config.symbol + ' 策略=' + config.strategy + ' 杠杆=' + config.leverage + 'x 逐仓');
   if (!config.apiKey || !config.apiSecret) {
-    console.error('未填 Binance 合约实盘 API Key/Secret：复制 .env.example 为 .env 后填入，程序退出，不交易。');
-    console.error('注意：Key 只放本地 .env，不要发给任何人，泄露后立即在 Binance 后台删除重建。');
-    process.exit(2);
+    // 无 Key 模式：只开控盘面板，不连交易所、不交易。面板显示“未填 API Key”，
+    // 供空间（经中继）直接连这个面板查看/改参数；填好 Key 重启后才可开始实盘。
+    console.log('未填 Binance 合约实盘 API Key/Secret：只开控盘面板，不交易。复制 .env.example 为 .env 填入后重启。');
+    const stub = {
+      running: false, pauseNew: false,
+      log: ['未填 API Key：请在服务器 .env 里填入新的 Binance 合约实盘 Key/Secret（只开合约交易，不开提现），重启后才能开始实盘。'],
+      status() {
+        return {
+          running: false, pauseNew: false, noKey: true,
+          symbol: config.symbol, strategy: config.strategy, leverage: config.leverage,
+          perTradeUsdt: config.perTradeUsdt, maxLossUsdt: config.maxLossUsdt,
+          dailyMaxLossUsdt: config.dailyMaxLossUsdt,
+          price: 0, markPrice: 0,
+          position: { amt: 0, entry: 0, liq: 0, unRealized: 0 }, equity: 0,
+          dailyRealized: 0, circuitBroken: false, cooldownUntil: 0,
+          latencyMs: null, wsReconnects: 0, imbalance: 0, atr1m: 0,
+          lastSignal: '未填 API Key', log: this.log.slice(0, 30),
+        };
+      },
+      async start() { this.log.unshift(new Date().toISOString() + ' 开始被拒绝：未填 API Key'); },
+      pause() {},
+      async emergencyClose() {},
+      async sync() {},
+    };
+    startServer(stub);
+    console.log('控盘面板（无 Key，只看不交易）http://127.0.0.1:' + config.port);
+    return;
   }
   const ex = new Exchange();
   const market = new Market(ex);
