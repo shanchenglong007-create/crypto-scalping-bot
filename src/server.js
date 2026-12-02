@@ -60,6 +60,11 @@ document.getElementById('save').onclick=async()=>{const b={symbol:document.getEl
 
 function startServer(engine) {
   const server = http.createServer(async (req, res) => {
+    // 空间页面是另一个域名，必须允许跨域，否则手机浏览器会拦掉状态/操作请求。
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
     const url = new URL(req.url, 'http://localhost');
     const send = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(obj)); };
     if (url.pathname === '/') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end(PAGE); }
