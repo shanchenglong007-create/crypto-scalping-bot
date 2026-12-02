@@ -42,11 +42,20 @@ class Engine {
     this.log.unshift(line); if (this.log.length > 200) this.log.pop();
     console.log(line);
   }
+  _usedMargin() {
+    // 已用保证金 = 各机器人仓 |张数|×均价/杠杆（组合保证金下 accountInitialMargin 恒为 0，只能自己算）
+    let used = 0;
+    for (const pos of this.robotPositions.values()) {
+      const lev = pos.leverage || config.leverage;
+      used += Math.abs(pos.amt) * (pos.entry || 0) / lev;
+    }
+    return used;
+  }
   async refreshBalance() {
     try {
       const b = await this.ex.getAvailableBalance();
-      this.availableBalance = b.available;
       this.equity = b.equity || this.equity;
+      this.availableBalance = Math.max(0, this.equity - this._usedMargin());
       this.lastBalanceAt = Date.now();
     } catch (e) { this.note('查可用余额失败：' + e.message); }
   }
@@ -75,6 +84,7 @@ class Engine {
       this.position = first ? { amt: first.amt, entry: first.entry, liq: first.liq, unRealized: first.unRealized } : { amt: 0, entry: 0, liq: 0, unRealized: 0 };
       this.openOrders = await this.ex.getOpenOrders();
       if (Date.now() - this.lastBalanceAt > 5000) await this.refreshBalance();
+      else this.availableBalance = Math.max(0, this.equity - this._usedMargin());
       const acc = await this.ex.getDailyRealized();
       this.dailyRealized = acc;
       this.risk.setDailyRealized(acc);
@@ -217,7 +227,10 @@ class Engine {
           if (r && r.algoId) pos.tpAlgoId = r.algoId;
         }
         this.note(`${sym} 已补交服务端止损 ${stopPx} / 止盈 ${takePx}`);
-      } catch (e) { this.note(sym + ' 补交保护单失败：' + e.message); }
+      } catch (e) {
+        if (String(e.message).includes('-4130')) { await this.sync(); this.note(sym + ' 保护单已存在（-4130），不再重复提交'); }
+        else this.note(sym + ' 补交保护单失败：' + e.message);
+      }
     }
   }
   async _afterFill(sig, qty, refPrice, m) {
@@ -232,8 +245,11 @@ class Engine {
     const stopPx = this.ex.roundPrice(long ? entry * (1 - sig.stopPct) : entry * (1 + sig.stopPct), sym);
     const takePx = this.ex.roundPrice(long ? entry * (1 + sig.takePct) : entry * (1 - sig.takePct), sym);
     const stopSide = long ? 'SELL' : 'BUY';
-    const sl = await this.ex.placeConditionalOrder({ symbol: sym, side: stopSide, type: 'STOP_MARKET', stopPrice: stopPx, closePosition: true, positionSide: long ? 'LONG' : 'SHORT', clientOrderId: this.risk.newClientId('sl') });
-    const tp = await this.ex.placeConditionalOrder({ symbol: sym, side: stopSide, type: 'TAKE_PROFIT_MARKET', stopPrice: takePx, closePosition: true, positionSide: long ? 'LONG' : 'SHORT', clientOrderId: this.risk.newClientId('tp') });
+    // 对账循环可能已经补交过保护单，先查再下，重复提交会报 -4130
+    const hasStop = this.openOrders.some((o) => o.symbol === sym && (o.type === 'STOP_MARKET' || o.type === 'STOP'));
+    const hasTake = this.openOrders.some((o) => o.symbol === sym && (o.type === 'TAKE_PROFIT_MARKET' || o.type === 'TAKE_PROFIT'));
+    const sl = hasStop ? null : await this.ex.placeConditionalOrder({ symbol: sym, side: stopSide, type: 'STOP_MARKET', stopPrice: stopPx, closePosition: true, positionSide: long ? 'LONG' : 'SHORT', clientOrderId: this.risk.newClientId('sl') });
+    const tp = hasTake ? null : await this.ex.placeConditionalOrder({ symbol: sym, side: stopSide, type: 'TAKE_PROFIT_MARKET', stopPrice: takePx, closePosition: true, positionSide: long ? 'LONG' : 'SHORT', clientOrderId: this.risk.newClientId('tp') });
     this.robotPositions.set(sym, {
       amt: full.amt, entry, liq: full.liq, unRealized: full.unRealized, leverage: full.leverage,
       symbol: sym, sig, stopAlgoId: sl && sl.algoId ? sl.algoId : null,

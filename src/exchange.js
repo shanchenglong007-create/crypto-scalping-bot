@@ -131,10 +131,13 @@ class Exchange {
     const { body } = await this._rest('GET', '/papi/v1/um/algo/openAlgoOrders', symbol ? { symbol } : {}, true);
     return (body || []).map((x) => ({ symbol: x.symbol, type: x.orderType, side: x.side, triggerPrice: x.triggerPrice, algoStatus: x.algoStatus, algoId: x.algoId }));
   }
-  // 可用余额：开单前实时查，余额驱动多仓并行的依据
+  // 账户权益：/papi/v1/account 的 accountEquity。注意两个坑（2026-12-02 实测）：
+  // ① /papi/v1/um/account 根本没有 availableBalance/walletBalance 字段；
+  // ② /papi/v1/account 的 totalAvailableBalance 恒等于权益、accountInitialMargin 恒为 0，
+  // 都不能直接当可用余额。可用余额由引擎按 权益 - 各仓已用保证金（|张数|×均价/杠杆）算。
   async getAvailableBalance() {
-    const { body } = await this._rest('GET', '/papi/v1/um/account', {}, true);
-    return { available: Number(body.availableBalance || 0), equity: Number(body.totalWalletBalance || 0) + Number(body.totalUnrealizedProfit || 0) };
+    const { body } = await this._rest('GET', '/papi/v1/account', {}, true);
+    return { equity: Number(body.accountEquity || 0) };
   }
   async cancelAlgoOrder(algoId) {
     await this._rest('DELETE', '/papi/v1/um/algo/order', { algoId }, true);
