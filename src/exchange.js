@@ -117,13 +117,26 @@ class Exchange {
     }
     return { serverTime: t.body.serverTime, equity, positions };
   }
-  // 条件单（止损/止盈）必须走 PAPI 的 conditional 接口，普通 um/order 下 STOP_MARKET 报 -1116
+  // 条件单（止损/止盈）：普通 um/order 下 STOP_MARKET 报 -1116；旧 conditional 接口
+  // 已于 2026-04-28 下线（404），现用 Algo 接口 POST /papi/v1/um/algo/order，
+  // 参数是 algoType=CONDITIONAL + type + triggerPrice + closePosition + clientAlgoId。
+  // 2026-12-02 实测：ETH 止损 1672.03 / 止盈 1677.05 下单成功，algoStatus NEW。
   async placeConditionalOrder(o) {
-    const p = { symbol: o.symbol || config.symbol, side: o.side, type: o.type, stopPrice: o.stopPrice, closePosition: o.closePosition ? 'true' : 'false', newClientOrderId: o.clientOrderId, recvWindow: 10000 };
-    if (o.quantity) p.quantity = o.quantity;
+    const p = { symbol: o.symbol || config.symbol, side: o.side, algoType: 'CONDITIONAL', type: o.type, triggerPrice: String(o.stopPrice), closePosition: o.closePosition ? 'true' : 'false', clientAlgoId: o.clientOrderId, recvWindow: 10000 };
     if (this.hedgeMode) p.positionSide = o.positionSide || (o.side === 'BUY' ? 'LONG' : 'SHORT');
-    const { body } = await this._rest('POST', '/papi/v1/um/conditional/order', p, true);
+    const { body } = await this._rest('POST', '/papi/v1/um/algo/order', p, true);
     return body;
+  }
+  async getOpenAlgoOrders(symbol) {
+    const { body } = await this._rest('GET', '/papi/v1/um/algo/openAlgoOrders', symbol ? { symbol } : {}, true);
+    return (body || []).map((x) => ({ symbol: x.symbol, type: x.orderType, side: x.side, triggerPrice: x.triggerPrice, algoStatus: x.algoStatus, algoId: x.algoId }));
+  }
+  async cancelAlgoOrders(symbol) {
+    const syms = symbol ? [symbol] : config.symbols;
+    for (const sym of syms) {
+      await this._rest('DELETE', '/papi/v1/um/algo/allOpenOrders', { symbol: sym }, true).catch(() => {});
+    }
+    return { ok: true };
   }
   async placeOrder(o) {
     // o: {symbol, side, type, quantity, price?, stopPrice?, closePosition?, timeInForce?, reduceOnly?, clientOrderId, positionSide?}
@@ -141,10 +154,12 @@ class Exchange {
     return body;
   }
   async cancelAll(symbol) {
-    // 不传 symbol 时逐个取消扫描列表里各币的挂单（PAPI 要求带 symbol）
+    // 不传 symbol 时逐个取消扫描列表里各币的挂单（PAPI 要求带 symbol）；
+    // 条件单（止损/止盈）是 Algo 单，要另外调 algo/allOpenOrders 取消
     const syms = symbol ? [symbol] : config.symbols;
     for (const sym of syms) {
       await this._rest('DELETE', '/papi/v1/um/allOpenOrders', { symbol: sym }, true).catch(() => {});
+      await this._rest('DELETE', '/papi/v1/um/algo/allOpenOrders', { symbol: sym }, true).catch(() => {});
     }
     return { ok: true };
   }
@@ -163,7 +178,10 @@ class Exchange {
   }
   async getOpenOrders(symbol) {
     const { body } = await this._rest('GET', '/papi/v1/um/openOrders', symbol ? { symbol } : {}, true);
-    return body || [];
+    const regular = body || [];
+    let algo = [];
+    try { algo = await this.getOpenAlgoOrders(symbol); } catch {}
+    return regular.concat(algo);
   }
   async getDailyRealized() {
     // 当日已实现盈亏（incomeType=REALIZED_PNL），用于熔断

@@ -137,3 +137,12 @@ STOP_MARKET/TAKE_PROFIT_MARKET，条件单必须走 POST /papi/v1/um/conditional
 收割模式：杠杆上限提到 150 倍，追踪止盈触发从 0.15% 降到 0.08%，突破止盈从
 止损 2 倍降到 1.5 倍，剥头皮与插针止盈改为与止损 1:1，赚了就跑。注意：150 倍时
 约 0.6% 的反向波动就爆仓，手续费占比也大，只适合快进快出。
+
+## Algo 条件单接口（2026-12-02 13:40 实测）
+
+PAPI 止损/止盈的正确接口是 POST /papi/v1/um/algo/order（algoType=CONDITIONAL、
+type、triggerPrice、closePosition、clientAlgoId），旧 /papi/v1/um/conditional/order
+已于 2026-04-28 下线（404），普通 /papi/v1/um/order 下 STOP_MARKET 报 -1116。
+ETH 首单的止损 1672.03 / 止盈 1677.05 已用该接口补交成功（algoStatus NEW）。
+查未成交条件单：GET /papi/v1/um/algo/openAlgoOrders；取消：DELETE
+/papi/v1/um/algo/allOpenOrders。引擎的 cancelAll 与对账已把普通单和 Algo 单合并处理。
