@@ -210,7 +210,7 @@ class Engine {
       const hasStop = this.openOrders.some((o) => o.symbol === sym && (o.type === 'STOP_MARKET' || o.type === 'STOP'));
       const hasTake = this.openOrders.some((o) => o.symbol === sym && (o.type === 'TAKE_PROFIT_MARKET' || o.type === 'TAKE_PROFIT'));
       if (hasStop && hasTake) continue;
-      const sig = pos.sig || { stopPct: 0.002, takePct: 0.002 };
+      const sig = pos.sig || { stopPct: 0.002, takePct: 0.006 }; // 让利润奔跑：默认止盈 3 倍止损
       const entry = pos.entry; if (!entry) continue;
       const long = pos.amt > 0;
       const stopPx = this.ex.roundPrice(long ? entry * (1 - sig.stopPct) : entry * (1 + sig.stopPct), sym);
