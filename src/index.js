@@ -60,9 +60,40 @@ async function main() {
   const market = new Market(ex);
   const risk = new Risk();
   const engine = new Engine(ex, market, risk);
-  await ex.loadSymbolInfo(config.symbol);
-  console.log('合约规格：步长 ' + ex.symbolInfo.stepSize + ' 最小名义 ' + ex.symbolInfo.minNotional + ' USDT');
-  const check = await ex.selfCheck();
+  let check;
+  try {
+    await ex.loadSymbolInfo(config.symbol);
+    console.log('合约规格：步长 ' + ex.symbolInfo.stepSize + ' 最小名义 ' + ex.symbolInfo.minNotional + ' USDT');
+    check = await ex.selfCheck();
+  } catch (e) {
+    // 自检失败（常见：Key 没开合约权限，币安返回 401 -2015）时不要直接退出，
+    // 只开面板并把失败原因显示出来，空间和面板照常用，修好 Key 后重启即恢复实盘。
+    console.error('自检失败，只开控盘面板，不交易：' + e.message);
+    const stub = {
+      running: false, pauseNew: false,
+      log: ['自检失败：' + e.message, '常见原因：这把 Key 没开合约（Futures）权限，或 IP 白名单不对。去币安 API 管理里给这把 Key 开合约权限后，重启服务即可。'],
+      status() {
+        return {
+          running: false, pauseNew: false, noKey: false, selfCheckFailed: true,
+          symbol: config.symbol, strategy: config.strategy, leverage: config.leverage,
+          perTradeUsdt: config.perTradeUsdt, maxLossUsdt: config.maxLossUsdt,
+          dailyMaxLossUsdt: config.dailyMaxLossUsdt,
+          price: 0, markPrice: 0,
+          position: { amt: 0, entry: 0, liq: 0, unRealized: 0 }, equity: 0,
+          dailyRealized: 0, circuitBroken: false, cooldownUntil: 0,
+          latencyMs: null, wsReconnects: 0, imbalance: 0, atr1m: 0,
+          lastSignal: '自检失败：' + e.message, log: this.log.slice(0, 30),
+        };
+      },
+      async start() { this.log.unshift(new Date().toISOString() + ' 开始被拒绝：自检失败'); },
+      pause() {},
+      async emergencyClose() {},
+      async sync() {},
+    };
+    startServer(stub);
+    console.log('控盘面板（自检失败，只看不交易）http://127.0.0.1:' + config.port);
+    return;
+  }
   engine.equity = check.equity;
   console.log(`自检通过：服务器延迟 ${check.latencyMs}ms 账户权益 ${check.equity.toFixed(2)} USDT 现有持仓 ${check.positions.length} 个（已设逐仓 ${config.leverage}x）`);
   if (check.positions.length > 0) {
