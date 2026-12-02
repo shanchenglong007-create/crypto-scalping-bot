@@ -294,7 +294,10 @@ class Engine {
         pos.trailingStop = stopPx;
         if (r && r.algoId) pos.stopAlgoId = r.algoId;
         this.note('追踪止盈：' + sym + ' 止损提至 ' + stopPx);
-      } catch (e) { this.note('追踪止盈失败 ' + sym + '：' + e.message); }
+      } catch (e) {
+        // -2011 表示要撤的止损单已经没了（仓已被止盈/止损平掉），不是故障，不刷日志
+        if (!String(e.message).includes('-2011')) this.note('追踪止盈失败 ' + sym + '：' + e.message);
+      }
     }
   }
   status() {
