@@ -1,11 +1,12 @@
 'use strict';
-// 执行引擎：状态机 + 订单生命周期 + 追踪止盈 + 紧急全平。
+// 执行引擎：多仓并行 + 余额驱动 + 追踪止盈 + 紧急全平。
 // 自动选币（默认）：同时订阅扫描列表里所有币的 WS 行情，每 500ms 扫一遍，
-// 哪个币出信号、信号分数最高就开哪个，不用手动指定交易对。
-// 手动指定当备用：AUTO_SELECT=false 时只看 config.symbol 那一个币。
-// 同一时间只持一个机器人仓、只发一个在途订单（幂等）。开仓成交后立刻提交
-// 交易所服务端 STOP_MARKET 止损单与 TAKE_PROFIT_MARKET 止盈单，
-// 本地断网/崩溃后交易所仍会执行。浮盈达标后把止损提到保本以上。
+// 每个出信号的币都单独开一单，不用手动指定交易对；同一时间可同时持多个币的仓。
+// 余额驱动：每单占用 perTradeUsdt（默认 10U）保证金，开单前实时查账户可用余额，
+// 可用余额 ≥ 10U 就能开，余额用满为止（最多 MAX_CONCURRENT 个仓，默认 8 个）。
+// 每单成交后立刻提交交易所服务端 STOP_MARKET 止损单与 TAKE_PROFIT_MARKET 止盈单
+// （Algo 接口），本地断网/崩溃后交易所仍会执行。浮盈达标后把止损提到保本以上，
+// 追踪只撤该单的止损 Algo 单，止盈单不动。
 const { config } = require('./config');
 const { evaluate } = require('./strategies');
 
@@ -17,18 +18,21 @@ class Engine {
     this.risk = risk;
     this.running = false;      // 开始全自动实盘
     this.pauseNew = false;     // 暂停开新单，继续托管现有持仓
-    this.activeSymbol = null;  // 当前机器人持仓的币，没有持仓时为 null
+    // robotPositions: Map(symbol -> { amt, entry, liq, unRealized, leverage, sig, stopAlgoId, tpAlgoId, trailingStop })
+    this.robotPositions = new Map();
+    this.activeSymbol = null;  // 兼容字段：第一个机器人仓的币，没有持仓时为 null
     this.positions = [];       // 账户上所有非零持仓（含趋势组合等别的仓）
-    this.position = { amt: 0, entry: 0, liq: 0, unRealized: 0 }; // 当前机器人仓
+    this.position = { amt: 0, entry: 0, liq: 0, unRealized: 0 }; // 兼容字段：第一个机器人仓
     this.equity = 0;
+    this.availableBalance = 0; // 账户可用余额（开单前实时查）
+    this.lastBalanceAt = 0;
     this.dailyRealized = 0;
     this.lastSignal = null;
+    this.lastNoBalanceAt = 0;  // 余额不足提示节流
     this.openOrders = [];
-    this.trailingStop = null;  // 已提至保本以上的追踪止损价
     this.entryOrderId = null;
     this.log = [];
     this.failUntil = {}; // symbol -> 时间戳，开仓失败后 60 秒内不再对该币重复下单（防日志刷屏）
-    this.openSig = null; // 开仓用的信号（含止损止盈距离），用于补交服务端保护单
     this.startedAt = Date.now();
   }
   marketFor(symbol) { return this.markets.get(symbol); }
@@ -38,20 +42,39 @@ class Engine {
     this.log.unshift(line); if (this.log.length > 200) this.log.pop();
     console.log(line);
   }
+  async refreshBalance() {
+    try {
+      const b = await this.ex.getAvailableBalance();
+      this.availableBalance = b.available;
+      this.equity = b.equity || this.equity;
+      this.lastBalanceAt = Date.now();
+    } catch (e) { this.note('查可用余额失败：' + e.message); }
+  }
   async sync() {
     try {
       this.positions = await this.ex.getAllPositions();
       // 机器人仓 = 扫描列表里有持仓的币；趋势组合的仓也在里面，只看不碰
-      const mine = this.positions.find((p) => this.markets.has(p.symbol));
-      if (mine) {
-        this.activeSymbol = mine.symbol;
-        const full = await this.ex.getPosition(mine.symbol);
-        this.position = full;
-      } else {
-        this.activeSymbol = null;
-        this.position = { amt: 0, entry: 0, liq: 0, unRealized: 0 };
+      const mine = this.positions.filter((p) => this.markets.has(p.symbol));
+      const seen = new Set();
+      for (const p of mine) {
+        seen.add(p.symbol);
+        const prev = this.robotPositions.get(p.symbol) || {};
+        const full = await this.ex.getPosition(p.symbol);
+        this.robotPositions.set(p.symbol, {
+          amt: full.amt, entry: full.entry, liq: full.liq, unRealized: full.unRealized,
+          leverage: full.leverage, symbol: p.symbol,
+          sig: prev.sig || null, stopAlgoId: prev.stopAlgoId || null,
+          tpAlgoId: prev.tpAlgoId || null, trailingStop: prev.trailingStop ?? null,
+        });
       }
+      for (const sym of [...this.robotPositions.keys()]) {
+        if (!seen.has(sym)) this.robotPositions.delete(sym);
+      }
+      const first = this.robotPositions.values().next().value;
+      this.activeSymbol = first ? first.symbol : null;
+      this.position = first ? { amt: first.amt, entry: first.entry, liq: first.liq, unRealized: first.unRealized } : { amt: 0, entry: 0, liq: 0, unRealized: 0 };
       this.openOrders = await this.ex.getOpenOrders();
+      if (Date.now() - this.lastBalanceAt > 5000) await this.refreshBalance();
       const acc = await this.ex.getDailyRealized();
       this.dailyRealized = acc;
       this.risk.setDailyRealized(acc);
@@ -60,7 +83,7 @@ class Engine {
   async start() {
     if (this.running) return;
     this.running = true; this.pauseNew = false;
-    this.note('开始全自动实盘：' + (config.autoSelect ? '自动选币（扫 ' + config.symbols.length + ' 个币）' : '手动 ' + config.symbol) + ' 策略=' + config.strategy + ' 杠杆=' + config.leverage + 'x 统一账户');
+    this.note('开始全自动实盘：' + (config.autoSelect ? '自动选币（扫 ' + config.symbols.length + ' 个币）' : '手动 ' + config.symbol) + ' 策略=' + config.strategy + ' 杠杆=' + config.leverage + 'x 多仓并行（单笔 ' + config.perTradeUsdt + 'U，可用余额≥' + config.perTradeUsdt + 'U 就开，最多 ' + config.maxConcurrent + ' 个仓）统一账户');
   }
   async applyConfig(cfg) {
     // 参数保存后立即生效，不用重启：策略/杠杆/单笔/止损/熔断都读内存配置。
@@ -89,38 +112,55 @@ class Engine {
       await this.ex.placeOrder({ symbol: p.symbol, side, type: 'MARKET', quantity: Math.abs(p.amt), reduceOnly: true, positionSide: p.amt > 0 ? 'LONG' : 'SHORT', clientOrderId: cid }).catch((e) => this.note('全平 ' + p.symbol + ' 失败：' + e.message));
       this.note('已市价全平 ' + p.symbol + ' ' + p.amt);
     }
+    this.robotPositions.clear();
     await this.sync();
   }
   async tick() {
     if (!this.running) return;
-    // 追踪止盈：浮盈达标后把止损提至保本以上（只管当前机器人仓）
+    // 追踪止盈 + 持仓保护对账：每个机器人仓单独处理
     await this._trailing();
-    // 持仓保护对账：有仓缺止损/止盈单就补交
     await this._ensureProtection();
     if (this.pauseNew) return;
-    if (this.position.amt !== 0) return; // 同一时间只持一个机器人仓
     const gate = this.risk.canOpen();
     if (!gate.ok) { this.lastSignal = gate.why; return; }
-    // 扫盘选币：所有行情攒够的币都算信号，分数最高的胜出；刚开仓失败的币 60 秒内跳过
-    let best = null;
+    // 扫盘：所有行情攒够、出信号的币都列出来，按分数从高到低依次开
+    const signals = [];
     for (const [sym, m] of this.markets) {
       if (!m.ready()) continue;
+      if (this.robotPositions.has(sym)) continue; // 该币已有机器人仓，不重复开
       if ((this.failUntil[sym] || 0) > Date.now()) continue;
       const sig = evaluate(m, config.strategy);
       if (!sig) continue;
-      const score = sig.score || 0;
-      if (!best || score > best.sig.score) best = { sym, m, sig };
+      signals.push({ sym, m, sig });
     }
-    if (!best) return;
-    this.lastSignal = best.sym + ' ' + best.sig.reason + ' ' + best.sig.side + ' 分数 ' + (best.sig.score || 0).toFixed(2);
-    await this._open(best.sig, best.m);
+    signals.sort((a, b) => (b.sig.score || 0) - (a.sig.score || 0));
+    if (!signals.length) return;
+    for (const s of signals) {
+      if (this.robotPositions.size >= config.maxConcurrent) {
+        this.lastSignal = '已达最大同时持仓 ' + config.maxConcurrent + ' 个，暂不开新单';
+        break;
+      }
+      // 余额驱动：开单前实时查可用余额，≥ 单笔保证金才开
+      await this.refreshBalance();
+      if (this.availableBalance < config.perTradeUsdt) {
+        this.lastSignal = '可用余额 ' + this.availableBalance.toFixed(2) + 'U 不足 ' + config.perTradeUsdt + 'U，暂不开新单';
+        if (Date.now() - this.lastNoBalanceAt > 60000) {
+          this.lastNoBalanceAt = Date.now();
+          this.note(this.lastSignal);
+        }
+        break;
+      }
+      this.lastSignal = s.sym + ' ' + s.sig.reason + ' ' + s.sig.side + ' 分数 ' + (s.sig.score || 0).toFixed(2) + '（可用余额 ' + this.availableBalance.toFixed(2) + 'U）';
+      await this._open(s.sig, s.m);
+      await this.sync(); // 开完一单立刻对账，刷新持仓与余额
+    }
   }
   async _open(sig, m) {
     const sym = m.symbolUpper;
-    // 下单前再对账一次：扫描列表里已有任何持仓就不开新单（防对账失败时误判为空仓）
+    // 下单前再对账一次：该币已有持仓就不重复开
     try {
       const live = await this.ex.getAllPositions();
-      if (live.some((x) => this.markets.has(x.symbol))) { this.note('下单前对账发现已有持仓，放弃开新单'); return; }
+      if (live.some((x) => x.symbol === sym)) { this.note(sym + ' 已有持仓，跳过'); return; }
     } catch {}
     const price = m.price;
     const qty = this.risk.sizeFor(price, sig.stopPct, this.ex, sym);
@@ -154,25 +194,31 @@ class Engine {
       this.risk.inFlight = false;
     }
   }
-  // 持仓保护对账：有仓但缺服务端止损/止盈单时立刻补交（如下单时条件单失败、或重启后仓还在单没了）
+  // 持仓保护对账：每个机器人仓缺服务端止损/止盈单时立刻补交
   async _ensureProtection() {
-    if (this.position.amt === 0 || !this.activeSymbol) return;
-    const sym = this.activeSymbol;
-    const hasStop = this.openOrders.some((o) => o.symbol === sym && (o.type === 'STOP_MARKET' || o.type === 'STOP'));
-    const hasTake = this.openOrders.some((o) => o.symbol === sym && (o.type === 'TAKE_PROFIT_MARKET' || o.type === 'TAKE_PROFIT'));
-    if (hasStop && hasTake) return;
-    const sig = this.openSig || { stopPct: 0.002, takePct: 0.003 };
-    const entry = this.position.entry; if (!entry) return;
-    const long = this.position.amt > 0;
-    const stopPx = this.ex.roundPrice(long ? entry * (1 - sig.stopPct) : entry * (1 + sig.stopPct), sym);
-    const takePx = this.ex.roundPrice(long ? entry * (1 + sig.takePct) : entry * (1 - sig.takePct), sym);
-    const stopSide = long ? 'SELL' : 'BUY';
-    const ps = long ? 'LONG' : 'SHORT';
-    try {
-      if (!hasStop) await this.ex.placeConditionalOrder({ symbol: sym, side: stopSide, type: 'STOP_MARKET', stopPrice: stopPx, closePosition: true, positionSide: ps, clientOrderId: this.risk.newClientId('sl') });
-      if (!hasTake) await this.ex.placeConditionalOrder({ symbol: sym, side: stopSide, type: 'TAKE_PROFIT_MARKET', stopPrice: takePx, closePosition: true, positionSide: ps, clientOrderId: this.risk.newClientId('tp') });
-      this.note(`${sym} 已补交服务端止损 ${stopPx} / 止盈 ${takePx}`);
-    } catch (e) { this.note(sym + ' 补交保护单失败：' + e.message); }
+    for (const [sym, pos] of this.robotPositions) {
+      const hasStop = this.openOrders.some((o) => o.symbol === sym && (o.type === 'STOP_MARKET' || o.type === 'STOP'));
+      const hasTake = this.openOrders.some((o) => o.symbol === sym && (o.type === 'TAKE_PROFIT_MARKET' || o.type === 'TAKE_PROFIT'));
+      if (hasStop && hasTake) continue;
+      const sig = pos.sig || { stopPct: 0.002, takePct: 0.002 };
+      const entry = pos.entry; if (!entry) continue;
+      const long = pos.amt > 0;
+      const stopPx = this.ex.roundPrice(long ? entry * (1 - sig.stopPct) : entry * (1 + sig.stopPct), sym);
+      const takePx = this.ex.roundPrice(long ? entry * (1 + sig.takePct) : entry * (1 - sig.takePct), sym);
+      const stopSide = long ? 'SELL' : 'BUY';
+      const ps = long ? 'LONG' : 'SHORT';
+      try {
+        if (!hasStop) {
+          const r = await this.ex.placeConditionalOrder({ symbol: sym, side: stopSide, type: 'STOP_MARKET', stopPrice: stopPx, closePosition: true, positionSide: ps, clientOrderId: this.risk.newClientId('sl') });
+          if (r && r.algoId) pos.stopAlgoId = r.algoId;
+        }
+        if (!hasTake) {
+          const r = await this.ex.placeConditionalOrder({ symbol: sym, side: stopSide, type: 'TAKE_PROFIT_MARKET', stopPrice: takePx, closePosition: true, positionSide: ps, clientOrderId: this.risk.newClientId('tp') });
+          if (r && r.algoId) pos.tpAlgoId = r.algoId;
+        }
+        this.note(`${sym} 已补交服务端止损 ${stopPx} / 止盈 ${takePx}`);
+      } catch (e) { this.note(sym + ' 补交保护单失败：' + e.message); }
+    }
   }
   async _afterFill(sig, qty, refPrice, m) {
     // 成交后立刻提交服务端硬止损 + 止盈（closePosition，本地断网仍有效）
@@ -180,44 +226,52 @@ class Engine {
     await this.sync();
     const pos = this.positions.find((p) => p.symbol === sym);
     if (!pos || pos.amt === 0) { this.note(sym + ' 成交后对账无持仓，可能未成交'); return; }
-    this.activeSymbol = sym;
     const full = await this.ex.getPosition(sym);
-    this.position = full;
     const entry = full.entry || refPrice;
     const long = full.amt > 0;
-    this.openSig = sig;
     const stopPx = this.ex.roundPrice(long ? entry * (1 - sig.stopPct) : entry * (1 + sig.stopPct), sym);
     const takePx = this.ex.roundPrice(long ? entry * (1 + sig.takePct) : entry * (1 - sig.takePct), sym);
     const stopSide = long ? 'SELL' : 'BUY';
-    await this.ex.placeConditionalOrder({ symbol: sym, side: stopSide, type: 'STOP_MARKET', stopPrice: stopPx, closePosition: true, positionSide: long ? 'LONG' : 'SHORT', clientOrderId: this.risk.newClientId('sl') });
-    await this.ex.placeConditionalOrder({ symbol: sym, side: stopSide, type: 'TAKE_PROFIT_MARKET', stopPrice: takePx, closePosition: true, positionSide: long ? 'LONG' : 'SHORT', clientOrderId: this.risk.newClientId('tp') });
-    this.trailingStop = null;
+    const sl = await this.ex.placeConditionalOrder({ symbol: sym, side: stopSide, type: 'STOP_MARKET', stopPrice: stopPx, closePosition: true, positionSide: long ? 'LONG' : 'SHORT', clientOrderId: this.risk.newClientId('sl') });
+    const tp = await this.ex.placeConditionalOrder({ symbol: sym, side: stopSide, type: 'TAKE_PROFIT_MARKET', stopPrice: takePx, closePosition: true, positionSide: long ? 'LONG' : 'SHORT', clientOrderId: this.risk.newClientId('tp') });
+    this.robotPositions.set(sym, {
+      amt: full.amt, entry, liq: full.liq, unRealized: full.unRealized, leverage: full.leverage,
+      symbol: sym, sig, stopAlgoId: sl && sl.algoId ? sl.algoId : null,
+      tpAlgoId: tp && tp.algoId ? tp.algoId : null, trailingStop: null,
+    });
     this.note(`${sym} 已提交服务端止损 ${stopPx} / 止盈 ${takePx}（仓 ${full.amt} @${entry}）`);
   }
   async _trailing() {
-    const m = this.activeMarket();
-    if (!m || this.position.amt === 0 || m.price <= 0) return;
-    const entry = this.position.entry; if (!entry) return;
-    const long = this.position.amt > 0;
-    const profitPct = long ? (m.price - entry) / entry : (entry - m.price) / entry;
-    if (profitPct < config.trailTriggerPct / 100) return;
-    // 浮盈达标：把止损提至保本价 + 一半浮盈（锁住利润）
-    const newStop = long
-      ? entry + (m.price - entry) * 0.5
-      : entry - (entry - m.price) * 0.5;
-    if (this.trailingStop !== null) {
-      if (long && newStop <= this.trailingStop) return;
-      if (!long && newStop >= this.trailingStop) return;
+    for (const [sym, pos] of this.robotPositions) {
+      const m = this.markets.get(sym);
+      if (!m || pos.amt === 0 || m.price <= 0) continue;
+      const entry = pos.entry; if (!entry) continue;
+      const long = pos.amt > 0;
+      const profitPct = long ? (m.price - entry) / entry : (entry - m.price) / entry;
+      if (profitPct < config.trailTriggerPct / 100) continue;
+      // 浮盈达标：把止损提至保本价 + 一半浮盈（锁住利润）
+      const newStop = long
+        ? entry + (m.price - entry) * 0.5
+        : entry - (entry - m.price) * 0.5;
+      if (pos.trailingStop !== null) {
+        if (long && newStop <= pos.trailingStop) continue;
+        if (!long && newStop >= pos.trailingStop) continue;
+      }
+      // 只撤该单的止损 Algo 单（按 algoId），止盈单不动
+      try {
+        if (pos.stopAlgoId) {
+          await this.ex.cancelAlgoOrder(pos.stopAlgoId);
+        } else {
+          await this.ex.cancelAlgoOrders(sym);
+        }
+        const stopSide = long ? 'SELL' : 'BUY';
+        const stopPx = this.ex.roundPrice(newStop, sym);
+        const r = await this.ex.placeConditionalOrder({ symbol: sym, side: stopSide, type: 'STOP_MARKET', stopPrice: stopPx, closePosition: true, positionSide: long ? 'LONG' : 'SHORT', clientOrderId: this.risk.newClientId('tsl') });
+        pos.trailingStop = stopPx;
+        if (r && r.algoId) pos.stopAlgoId = r.algoId;
+        this.note('追踪止盈：' + sym + ' 止损提至 ' + stopPx);
+      } catch (e) { this.note('追踪止盈失败 ' + sym + '：' + e.message); }
     }
-    // 撤掉旧止损止盈，重提一对（止损上移，止盈不变）
-    try {
-      await this.ex.cancelAll(this.activeSymbol);
-      const stopSide = long ? 'SELL' : 'BUY';
-      const stopPx = this.ex.roundPrice(newStop, this.activeSymbol);
-      await this.ex.placeConditionalOrder({ symbol: this.activeSymbol, side: stopSide, type: 'STOP_MARKET', stopPrice: stopPx, closePosition: true, positionSide: long ? 'LONG' : 'SHORT', clientOrderId: this.risk.newClientId('tsl') });
-      this.trailingStop = stopPx;
-      this.note('追踪止盈：' + this.activeSymbol + ' 止损提至 ' + stopPx);
-    } catch (e) { this.note('追踪止盈失败：' + e.message); }
   }
   status() {
     const m = this.activeMarket();
@@ -234,8 +288,14 @@ class Engine {
       strategy: config.strategy, leverage: config.leverage,
       perTradeUsdt: config.perTradeUsdt, maxLossUsdt: config.maxLossUsdt,
       dailyMaxLossUsdt: config.dailyMaxLossUsdt,
+      maxConcurrent: config.maxConcurrent,
       price: m ? m.price : 0, markPrice: m ? m.markPrice : 0,
-      position: this.position, positions: this.positions, equity: this.equity,
+      position: this.position, positions: this.positions,
+      robotPositions: [...this.robotPositions.values()].map((p) => ({
+        symbol: p.symbol, amt: p.amt, entry: p.entry, liq: p.liq,
+        unRealized: p.unRealized, leverage: p.leverage,
+      })),
+      equity: this.equity, availableBalance: this.availableBalance,
       dailyRealized: this.dailyRealized,
       circuitBroken: this.risk.circuitBroken,
       cooldownUntil: this.risk.cooldownUntil,

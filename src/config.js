@@ -33,6 +33,7 @@ const config = {
   perTradeUsdt: Math.max(1, num('PER_TRADE_USDT', 10)),
   maxLossUsdt: Math.max(0.5, num('MAX_LOSS_USDT', 5)),
   dailyMaxLossUsdt: Math.max(1, num('DAILY_MAX_LOSS_USDT', 20)),
+  maxConcurrent: Math.max(1, Math.min(17, num('MAX_CONCURRENT', 8))), // 多仓并行上限：同时最多持几个币的仓，余额是硬上限
   cooldownLosses: Math.max(1, num('COOLDOWN_LOSSES', 3)),
   cooldownMinutes: Math.max(1, num('COOLDOWN_MINUTES', 15)),
   trailTriggerPct: num('TRAIL_TRIGGER_PCT', 0.08), // 收割模式：浮盈达 0.08% 就启动追踪止盈，赚了就跑

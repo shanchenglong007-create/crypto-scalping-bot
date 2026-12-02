@@ -146,3 +146,13 @@ type、triggerPrice、closePosition、clientAlgoId），旧 /papi/v1/um/conditio
 ETH 首单的止损 1672.03 / 止盈 1677.05 已用该接口补交成功（algoStatus NEW）。
 查未成交条件单：GET /papi/v1/um/algo/openAlgoOrders；取消：DELETE
 /papi/v1/um/algo/allOpenOrders。引擎的 cancelAll 与对账已把普通单和 Algo 单合并处理。
+
+## 多仓并行 + 余额驱动（2026-12-02 13:50，提交待定）
+
+单仓改成多仓并行：17 个币一起扫，每个出信号的币单独开一单，同时可持多个仓，
+每单占用 perTradeUsdt（默认 10U）保证金。开单前实时查 /papi/v1/um/account 的
+availableBalance，可用余额 ≥ 10U 就能开，余额用满为止，最多 MAX_CONCURRENT
+个仓（默认 8 个）。每单独立的服务端止损/止盈（Algo 单）与追踪止盈，追踪只撤
+该单的止损（按 algoId），止盈单不动——修掉了旧代码追踪时撤单会连止盈一起撤掉的 bug。
+合成测试通过：余额 45U 时 BTC+ETH 同时开仓各带止损/止盈；余额 9U 不开单；
+重扫不重复开仓。

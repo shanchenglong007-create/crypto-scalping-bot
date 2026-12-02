@@ -131,6 +131,15 @@ class Exchange {
     const { body } = await this._rest('GET', '/papi/v1/um/algo/openAlgoOrders', symbol ? { symbol } : {}, true);
     return (body || []).map((x) => ({ symbol: x.symbol, type: x.orderType, side: x.side, triggerPrice: x.triggerPrice, algoStatus: x.algoStatus, algoId: x.algoId }));
   }
+  // 可用余额：开单前实时查，余额驱动多仓并行的依据
+  async getAvailableBalance() {
+    const { body } = await this._rest('GET', '/papi/v1/um/account', {}, true);
+    return { available: Number(body.availableBalance || 0), equity: Number(body.totalWalletBalance || 0) + Number(body.totalUnrealizedProfit || 0) };
+  }
+  async cancelAlgoOrder(algoId) {
+    await this._rest('DELETE', '/papi/v1/um/algo/order', { algoId }, true);
+    return { ok: true };
+  }
   async cancelAlgoOrders(symbol) {
     const syms = symbol ? [symbol] : config.symbols;
     for (const sym of syms) {
