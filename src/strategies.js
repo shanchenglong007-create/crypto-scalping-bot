@@ -17,8 +17,8 @@ function breakout(m) {
   // 压缩：最近 5 根波动区间小于 ATR 的 1.2 倍；放量：量比 ≥ 1.8
   if (range > m.atr1m * 1.2 || volRatio < 1.8) return null;
   const stopPct = Math.max(0.0015, (m.atr1m / m.price) * 1.5);
-  if (last.close > hi) return { side: 'BUY', stopPct, takePct: stopPct * 2, reason: `突破 ${hi.toFixed(2)} 放量 ${volRatio.toFixed(1)}x` };
-  if (last.close < lo) return { side: 'SELL', stopPct, takePct: stopPct * 2, reason: `跌破 ${lo.toFixed(2)} 放量 ${volRatio.toFixed(1)}x` };
+  if (last.close > hi) return { side: 'BUY', stopPct, takePct: stopPct * 2, score: Math.min(1, volRatio / 3), reason: `突破 ${hi.toFixed(2)} 放量 ${volRatio.toFixed(1)}x` };
+  if (last.close < lo) return { side: 'SELL', stopPct, takePct: stopPct * 2, score: Math.min(1, volRatio / 3), reason: `跌破 ${lo.toFixed(2)} 放量 ${volRatio.toFixed(1)}x` };
   return null;
 }
 
@@ -34,8 +34,8 @@ function obi(m) {
   const total = recent.reduce((a, t) => a + t.qty, 0);
   const flow = total > 0 ? net / total : 0;
   const stopPct = 0.0012, takePct = 0.0018;
-  if (imb > 0.35 && flow > 0.15) return { side: 'BUY', stopPct, takePct, reason: `盘口失衡 +${imb.toFixed(2)} 主动买 ${flow.toFixed(2)}` };
-  if (imb < -0.35 && flow < -0.15) return { side: 'SELL', stopPct, takePct, reason: `盘口失衡 ${imb.toFixed(2)} 主动卖 ${flow.toFixed(2)}` };
+  if (imb > 0.35 && flow > 0.15) return { side: 'BUY', stopPct, takePct, score: Math.min(1, (Math.abs(imb) + Math.abs(flow)) / 1), reason: `盘口失衡 +${imb.toFixed(2)} 主动买 ${flow.toFixed(2)}` };
+  if (imb < -0.35 && flow < -0.15) return { side: 'SELL', stopPct, takePct, score: Math.min(1, (Math.abs(imb) + Math.abs(flow)) / 1), reason: `盘口失衡 ${imb.toFixed(2)} 主动卖 ${flow.toFixed(2)}` };
   return null;
 }
 
@@ -54,10 +54,10 @@ function wick(m) {
   const stopPct = 0.002, takePct = 0.003;
   // 急跌 + 长下影 = 反抽做多；急拉 + 长上影 = 反抽做空
   if (dev < -(m.atr1m / m.price) * 2 && lowerWick > body * 2 && lowerWick > m.atr1m * 0.8) {
-    return { side: 'BUY', stopPct, takePct, reason: `急跌插针偏离 ${(dev * 100).toFixed(2)}% 长下影` };
+    return { side: 'BUY', stopPct, takePct, score: Math.min(1, Math.abs(dev) / ((m.atr1m / m.price) * 4)), reason: `急跌插针偏离 ${(dev * 100).toFixed(2)}% 长下影` };
   }
   if (dev > (m.atr1m / m.price) * 2 && upperWick > body * 2 && upperWick > m.atr1m * 0.8) {
-    return { side: 'SELL', stopPct, takePct, reason: `急拉插针偏离 ${(dev * 100).toFixed(2)}% 长上影` };
+    return { side: 'SELL', stopPct, takePct, score: Math.min(1, Math.abs(dev) / ((m.atr1m / m.price) * 4)), reason: `急拉插针偏离 ${(dev * 100).toFixed(2)}% 长上影` };
   }
   return null;
 }

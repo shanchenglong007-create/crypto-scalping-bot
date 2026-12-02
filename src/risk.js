@@ -35,13 +35,14 @@ class Risk {
   }
   // 按止损距离算张数。stopDistPct 为小数（如 0.002 = 0.2%）。
   // 名义价值 = perTradeUsdt × leverage；数量同时受“允许亏 / 止损距离”约束。
-  sizeFor(price, stopDistPct, exchange) {
+  sizeFor(price, stopDistPct, exchange, symbol) {
+    const info = exchange.symbolInfo(symbol);
     const riskQty = config.maxLossUsdt / (price * stopDistPct);
     const notionalQty = (config.perTradeUsdt * config.leverage) / price;
     let qty = Math.min(riskQty, notionalQty);
-    qty = exchange.roundQty(qty);
-    if (qty < exchange.symbolInfo.minQty) return 0;
-    if (qty * price < exchange.symbolInfo.minNotional) return 0;
+    qty = exchange.roundQty(qty, symbol);
+    if (!info || qty < info.minQty) return 0;
+    if (qty * price < info.minNotional) return 0;
     return qty;
   }
   newClientId(tag) {

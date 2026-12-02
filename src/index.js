@@ -18,7 +18,11 @@ async function main() {
   if (fs.existsSync(cfgPath)) {
     try {
       const saved = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-      if (saved.symbol) config.symbol = saved.symbol;
+      if (saved.autoSelect !== undefined) config.autoSelect = !!saved.autoSelect;
+      if (saved.symbol) {
+        if (String(saved.symbol).toUpperCase() === 'AUTO') { config.symbol = 'AUTO'; config.autoSelect = true; }
+        else config.symbol = String(saved.symbol).toUpperCase(); // 手动指定当备用
+      }
       if (saved.strategy) config.strategy = saved.strategy;
       if (saved.leverage) config.leverage = saved.leverage;
       if (saved.perTradeUsdt) config.perTradeUsdt = saved.perTradeUsdt;
@@ -26,7 +30,7 @@ async function main() {
       if (saved.dailyMaxLossUsdt) config.dailyMaxLossUsdt = saved.dailyMaxLossUsdt;
     } catch {}
   }
-  console.log('crypto-scalping-bot 启动：' + config.symbol + ' 策略=' + config.strategy + ' 杠杆=' + config.leverage + 'x 统一账户');
+  console.log('crypto-scalping-bot 启动：' + (config.autoSelect ? '自动选币（扫 ' + config.symbols.length + ' 个币）' : '手动 ' + config.symbol) + ' 策略=' + config.strategy + ' 杠杆=' + config.leverage + 'x 统一账户');
   if (!config.apiKey || !config.apiSecret) {
     // 无 Key 模式：只开控盘面板，不连交易所、不交易。面板显示“未填 API Key”，
     // 供空间（经中继）直接连这个面板查看/改参数；填好 Key 重启后才可开始实盘。
@@ -37,11 +41,13 @@ async function main() {
       status() {
         return {
           running: false, pauseNew: false, noKey: true,
-          symbol: config.symbol, strategy: config.strategy, leverage: config.leverage,
+          autoSelect: config.autoSelect, activeSymbol: null,
+          symbols: (config.autoSelect ? config.symbols : [config.symbol]).map((x) => ({ symbol: x, price: 0, ready: false, imbalance: 0, atr1m: 0 })),
+          symbol: config.autoSelect ? 'AUTO' : config.symbol, strategy: config.strategy, leverage: config.leverage,
           perTradeUsdt: config.perTradeUsdt, maxLossUsdt: config.maxLossUsdt,
           dailyMaxLossUsdt: config.dailyMaxLossUsdt,
           price: 0, markPrice: 0,
-          position: { amt: 0, entry: 0, liq: 0, unRealized: 0 }, equity: 0,
+          position: { amt: 0, entry: 0, liq: 0, unRealized: 0 }, positions: [], equity: 0,
           dailyRealized: 0, circuitBroken: false, cooldownUntil: 0,
           latencyMs: null, wsReconnects: 0, imbalance: 0, atr1m: 0,
           lastSignal: '未填 API Key', log: this.log.slice(0, 30),
@@ -57,13 +63,14 @@ async function main() {
     return;
   }
   const ex = new Exchange();
-  const market = new Market(ex);
+  const scanSyms = config.autoSelect ? config.symbols : [config.symbol];
+  const markets = new Map(scanSyms.map((sym) => [sym, new Market(ex, sym)]));
   const risk = new Risk();
-  const engine = new Engine(ex, market, risk);
+  const engine = new Engine(ex, markets, risk);
   let check;
   try {
-    await ex.loadSymbolInfo(config.symbol);
-    console.log('合约规格：步长 ' + ex.symbolInfo.stepSize + ' 最小名义 ' + ex.symbolInfo.minNotional + ' USDT');
+    await ex.loadSymbolInfo(scanSyms);
+    console.log('合约规格：已加载 ' + scanSyms.length + ' 个币（' + scanSyms.join(',') + '）');
     check = await ex.selfCheck();
   } catch (e) {
     // 自检失败（常见：Key 没开合约权限，币安返回 401 -2015）时不要直接退出，
@@ -71,15 +78,17 @@ async function main() {
     console.error('自检失败，只开控盘面板，不交易：' + e.message);
     const stub = {
       running: false, pauseNew: false,
-      log: ['自检失败：' + e.message, '常见原因：这把 Key 没开合约（Futures）权限，或 IP 白名单不对。去币安 API 管理里给这把 Key 开合约权限后，重启服务即可。'],
+      log: ['自检失败：' + e.message, '常见原因：这把 Key 的统一账户（PAPI）权限或 IP 不对。去币安 API 管理里确认统一账户交易已开，重启服务即可。'],
       status() {
         return {
           running: false, pauseNew: false, noKey: false, selfCheckFailed: true,
-          symbol: config.symbol, strategy: config.strategy, leverage: config.leverage,
+          autoSelect: config.autoSelect, activeSymbol: null,
+          symbols: (config.autoSelect ? config.symbols : [config.symbol]).map((x) => ({ symbol: x, price: 0, ready: false, imbalance: 0, atr1m: 0 })),
+          symbol: config.autoSelect ? 'AUTO' : config.symbol, strategy: config.strategy, leverage: config.leverage,
           perTradeUsdt: config.perTradeUsdt, maxLossUsdt: config.maxLossUsdt,
           dailyMaxLossUsdt: config.dailyMaxLossUsdt,
           price: 0, markPrice: 0,
-          position: { amt: 0, entry: 0, liq: 0, unRealized: 0 }, equity: 0,
+          position: { amt: 0, entry: 0, liq: 0, unRealized: 0 }, positions: [], equity: 0,
           dailyRealized: 0, circuitBroken: false, cooldownUntil: 0,
           latencyMs: null, wsReconnects: 0, imbalance: 0, atr1m: 0,
           lastSignal: '自检失败：' + e.message, log: this.log.slice(0, 30),
@@ -104,7 +113,7 @@ async function main() {
   risk.setDailyRealized(daily);
   console.log('当日已实现盈亏 ' + daily.toFixed(2) + ' USDT，熔断线 -' + config.dailyMaxLossUsdt + ' USDT');
   if (risk.circuitBroken) console.log('单日熔断已触发，今天不再开新单。');
-  market.start(() => {});
+  for (const m of markets.values()) m.start(() => {});
   await ex.startUserStream((ev) => {
     // 订单成交 / 仓位变化后立即对账；止损成交记入风控（连续止损冷静期）
     if (ev.e === 'ORDER_TRADE_UPDATE') {

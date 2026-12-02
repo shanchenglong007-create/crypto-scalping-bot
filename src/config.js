@@ -23,7 +23,11 @@ function num(name, def) { const v = Number(env[name]); return Number.isFinite(v)
 const config = {
   apiKey: env.BINANCE_API_KEY || '',
   apiSecret: env.BINANCE_API_SECRET || '',
-  symbol: (env.SYMBOL || 'BTCUSDT').toUpperCase(),
+  // 自动选币（默认）：机器人自己扫盘挑币；SYMBOL=AUTO 或 AUTO_SELECT=true 时开启。
+  // 手动指定当备用：SYMBOL=某个币且 AUTO_SELECT=false 时只交易该币。
+  symbol: (env.SYMBOL || 'AUTO').toUpperCase(),
+  autoSelect: (env.SYMBOL || 'AUTO').toUpperCase() === 'AUTO' || (env.AUTO_SELECT || 'true').toLowerCase() !== 'false',
+  symbols: (env.SYMBOLS || 'BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT,XRPUSDT,DOGEUSDT,ADAUSDT,TRXUSDT,AVAXUSDT,SUIUSDT,DOTUSDT,NEARUSDT,UNIUSDT,APTUSDT,AAVEUSDT,PEPEUSDT,ARBUSDT').split(',').map((x) => x.trim().toUpperCase()).filter(Boolean),
   strategy: (env.STRATEGY || 'combo').toLowerCase(), // breakout | obi | wick | combo
   leverage: Math.max(1, Math.min(125, num('LEVERAGE', 10))),
   perTradeUsdt: Math.max(1, num('PER_TRADE_USDT', 10)),

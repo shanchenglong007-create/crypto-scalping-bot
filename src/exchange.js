@@ -43,27 +43,31 @@ function rest(method, path, params = {}, signed = false, base) {
 
 class Exchange {
   constructor() {
-    this.symbolInfo = null; // {stepSize, tickSize, minQty, maxQty, minNotional}
+    this.symbolInfos = {}; // symbol -> {stepSize, tickSize, minQty, maxQty, minNotional}
     this.listenKey = null;
     this.latencyMs = null;
   }
-  async loadSymbolInfo(symbol) {
+  symbolInfo(symbol) { return this.symbolInfos[(symbol || config.symbol).toUpperCase()]; }
+  async loadSymbolInfo(symbols) {
+    const list = Array.isArray(symbols) ? symbols : [symbols || config.symbol];
     const { body } = await rest('GET', '/fapi/v1/exchangeInfo', {}, false, config.publicBase);
-    const s = (body.symbols || []).find((x) => x.symbol === symbol && x.contractType === 'PERPETUAL');
-    if (!s) throw new Error('找不到永续合约 ' + symbol);
-    const lot = s.filters.find((f) => f.filterType === 'LOT_SIZE');
-    const price = s.filters.find((f) => f.filterType === 'PRICE_FILTER');
-    const notional = s.filters.find((f) => f.filterType === 'MIN_NOTIONAL');
-    this.symbolInfo = {
-      stepSize: Number(lot.stepSize), tickSize: Number(price.tickSize),
-      minQty: Number(lot.minQty), maxQty: Number(lot.maxQty),
-      minNotional: notional ? Number(notional.notional) : 5,
-      pricePrecision: s.pricePrecision, quantityPrecision: s.quantityPrecision,
-    };
-    return this.symbolInfo;
+    for (const symbol of list) {
+      const s = (body.symbols || []).find((x) => x.symbol === symbol && x.contractType === 'PERPETUAL');
+      if (!s) throw new Error('找不到永续合约 ' + symbol);
+      const lot = s.filters.find((f) => f.filterType === 'LOT_SIZE');
+      const price = s.filters.find((f) => f.filterType === 'PRICE_FILTER');
+      const notional = s.filters.find((f) => f.filterType === 'MIN_NOTIONAL');
+      this.symbolInfos[symbol] = {
+        stepSize: Number(lot.stepSize), tickSize: Number(price.tickSize),
+        minQty: Number(lot.minQty), maxQty: Number(lot.maxQty),
+        minNotional: notional ? Number(notional.notional) : 5,
+        pricePrecision: s.pricePrecision, quantityPrecision: s.quantityPrecision,
+      };
+    }
+    return this.symbolInfos;
   }
-  roundQty(q) { const st = this.symbolInfo.stepSize; return Math.floor(q / st) * st; }
-  roundPrice(p) { const tk = this.symbolInfo.tickSize; return Math.floor(p / tk) * tk; }
+  roundQty(q, symbol) { const info = this.symbolInfo(symbol); if (!info) return 0; return Math.floor(q / info.stepSize) * info.stepSize; }
+  roundPrice(p, symbol) { const info = this.symbolInfo(symbol); if (!info) return p; return Math.floor(p / info.tickSize) * info.tickSize; }
   async selfCheck() {
     // 1. 公共连通 2. API Key 有效 3. 账户权益 4. 杠杆
     // PAPI 统一账户没有逐仓切换（组合保证金全仓模式），只设杠杆。
@@ -73,12 +77,17 @@ class Exchange {
     const equity = Number(acct.body.accountEquity || 0);
     const acc = await rest('GET', '/papi/v1/um/account', {}, true);
     const positions = (acc.body.positions || []).filter((p) => Number(p.positionAmt) !== 0);
-    await rest('POST', '/papi/v1/um/leverage', { symbol: config.symbol, leverage: config.leverage }, true);
+    // 扫描列表里的币逐个设杠杆
+    for (const sym of config.symbols) {
+      await rest('POST', '/papi/v1/um/leverage', { symbol: sym, leverage: config.leverage }, true).catch((e) => {
+        console.log('设杠杆跳过 ' + sym + '：' + e.message);
+      });
+    }
     return { serverTime: t.body.serverTime, equity, positions };
   }
   async placeOrder(o) {
-    // o: {side, type, quantity, price?, stopPrice?, closePosition?, timeInForce?, reduceOnly?, clientOrderId}
-    const p = { symbol: config.symbol, side: o.side, type: o.type, quantity: o.quantity, newClientOrderId: o.clientOrderId, recvWindow: 5000 };
+    // o: {symbol, side, type, quantity, price?, stopPrice?, closePosition?, timeInForce?, reduceOnly?, clientOrderId}
+    const p = { symbol: o.symbol || config.symbol, side: o.side, type: o.type, quantity: o.quantity, newClientOrderId: o.clientOrderId, recvWindow: 5000 };
     if (o.price != null) p.price = o.price;
     if (o.stopPrice != null) p.stopPrice = o.stopPrice;
     if (o.closePosition) p.closePosition = 'true';
@@ -87,14 +96,29 @@ class Exchange {
     const { body } = await rest('POST', '/papi/v1/um/order', p, true);
     return body;
   }
-  async cancelAll() { return rest('DELETE', '/papi/v1/um/allOpenOrders', { symbol: config.symbol }, true); }
-  async getPosition() {
-    const { body } = await rest('GET', '/papi/v1/um/positionRisk', { symbol: config.symbol }, true);
-    const p = (body || []).find((x) => x.symbol === config.symbol) || {};
-    return { amt: Number(p.positionAmt || 0), entry: Number(p.entryPrice || 0), liq: Number(p.liquidationPrice || 0), unRealized: Number(p.unRealizedProfit || 0), leverage: Number(p.leverage || 0) };
+  async cancelAll(symbol) {
+    // 不传 symbol 时逐个取消扫描列表里各币的挂单（PAPI 要求带 symbol）
+    const syms = symbol ? [symbol] : config.symbols;
+    for (const sym of syms) {
+      await rest('DELETE', '/papi/v1/um/allOpenOrders', { symbol: sym }, true).catch(() => {});
+    }
+    return { ok: true };
   }
-  async getOpenOrders() {
-    const { body } = await rest('GET', '/papi/v1/um/openOrders', { symbol: config.symbol }, true);
+  async getPosition(symbol) {
+    const sym = symbol || config.symbol;
+    const { body } = await rest('GET', '/papi/v1/um/positionRisk', { symbol: sym }, true);
+    const p = (body || []).find((x) => x.symbol === sym) || {};
+    return { symbol: sym, amt: Number(p.positionAmt || 0), entry: Number(p.entryPrice || 0), liq: Number(p.liquidationPrice || 0), unRealized: Number(p.unRealizedProfit || 0), leverage: Number(p.leverage || 0) };
+  }
+  async getAllPositions() {
+    const { body } = await rest('GET', '/papi/v1/um/account', {}, true);
+    return (body.positions || []).filter((p) => Number(p.positionAmt) !== 0).map((p) => ({
+      symbol: p.symbol, amt: Number(p.positionAmt || 0), entry: Number(p.entryPrice || 0),
+      liq: 0, unRealized: Number(p.unrealizedProfit || 0), leverage: Number(p.leverage || 0),
+    }));
+  }
+  async getOpenOrders(symbol) {
+    const { body } = await rest('GET', '/papi/v1/um/openOrders', symbol ? { symbol } : {}, true);
     return body || [];
   }
   async getDailyRealized() {
