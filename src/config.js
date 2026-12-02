@@ -27,7 +27,7 @@ const config = {
   // 手动指定当备用：SYMBOL=某个币且 AUTO_SELECT=false 时只交易该币。
   symbol: (env.SYMBOL || 'AUTO').toUpperCase(),
   autoSelect: (env.SYMBOL || 'AUTO').toUpperCase() === 'AUTO' || (env.AUTO_SELECT || 'true').toLowerCase() !== 'false',
-  symbols: (env.SYMBOLS || 'BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT,XRPUSDT,DOGEUSDT,ADAUSDT,TRXUSDT,AVAXUSDT,SUIUSDT,DOTUSDT,NEARUSDT,UNIUSDT,APTUSDT,AAVEUSDT,PEPEUSDT,ARBUSDT').split(',').map((x) => x.trim().toUpperCase()).filter(Boolean),
+  symbols: (env.SYMBOLS || 'BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT,XRPUSDT,DOGEUSDT,ADAUSDT,TRXUSDT,AVAXUSDT,SUIUSDT,DOTUSDT,NEARUSDT,UNIUSDT,APTUSDT,AAVEUSDT,1000PEPEUSDT,ARBUSDT').split(',').map((x) => x.trim().toUpperCase()).filter(Boolean),
   strategy: (env.STRATEGY || 'combo').toLowerCase(), // breakout | obi | wick | combo
   leverage: Math.max(1, Math.min(125, num('LEVERAGE', 10))),
   perTradeUsdt: Math.max(1, num('PER_TRADE_USDT', 10)),

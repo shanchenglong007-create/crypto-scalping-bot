@@ -53,7 +53,7 @@ class Exchange {
     const { body } = await rest('GET', '/fapi/v1/exchangeInfo', {}, false, config.publicBase);
     for (const symbol of list) {
       const s = (body.symbols || []).find((x) => x.symbol === symbol && x.contractType === 'PERPETUAL');
-      if (!s) throw new Error('找不到永续合约 ' + symbol);
+      if (!s) { console.log('跳过 ' + symbol + '：币安没有该永续合约'); continue; }
       const lot = s.filters.find((f) => f.filterType === 'LOT_SIZE');
       const price = s.filters.find((f) => f.filterType === 'PRICE_FILTER');
       const notional = s.filters.find((f) => f.filterType === 'MIN_NOTIONAL');
