@@ -196,19 +196,14 @@ class Engine {
     if (!cid) return;
     this.risk.inFlight = true;
     try {
-      // 优先 Post-Only/Maker 挂单：买在 bestBid，卖在 bestAsk，GTX 不吃单
-      const limitPx = this.ex.roundPrice(sig.side === 'BUY' ? m.bestBid() : m.bestAsk(), sym);
+      // 市价开仓：信号一到立刻成交，不挂单、不等 10 秒（用户要快）。
+      // 代价是吃单手续费比挂单高一点（约 0.05% 对 0.02%，500U 名义约差 0.15U），
+      // 换来的是秒级成交、多单并行不再排队等。
       const order = await this.ex.placeOrder({
-        symbol: sym, side: sig.side, type: 'LIMIT', quantity: qty, price: limitPx,
-        timeInForce: 'GTX', clientOrderId: cid,
+        symbol: sym, side: sig.side, type: 'MARKET', quantity: qty, clientOrderId: cid,
       });
       this.entryOrderId = order.orderId;
-      this.note(`挂单开仓 ${sym} ${sig.side} ${qty} @${limitPx}（${sig.reason}）`);
-      // 10 秒未成交则撤单，避免挂单悬在盘口
-      await new Promise((r) => setTimeout(r, 10000));
-      const orders = await this.ex.getOpenOrders(sym);
-      const still = orders.find((o) => String(o.orderId) === String(order.orderId));
-      if (still) { await this.ex.cancelAll(sym); this.note(sym + ' 挂单 10 秒未成交，已撤单'); return; }
+      this.note(`市价开仓 ${sym} ${sig.side} ${qty}（${sig.reason}）`);
       await this._afterFill(sig, qty, price, m);
     } catch (e) {
       this.failUntil[sym] = Date.now() + 60000;

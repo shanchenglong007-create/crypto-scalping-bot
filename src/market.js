@@ -83,7 +83,7 @@ class Market {
     }
   }
   // 行情是否攒够了（至少 10 根 1m K 线且有价），不够的不参与选币
-  ready() { return this.price > 0 && this.candles1m.length >= 10; }
+  ready() { return this.price > 0 && this.candles1m.length >= 5; } // 热身 5 分钟（原来 10 分钟），重启后更快出信号
   // 盘口失衡：(买挂单 - 卖挂单) / 总挂单，+1 极度买盘，-1 极度卖盘
   imbalance(depth = 10) {
     const b = this.bids.slice(0, depth).reduce((a, x) => a + x[1], 0);
