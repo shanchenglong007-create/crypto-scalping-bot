@@ -1,5 +1,8 @@
 'use strict';
-// WS 行情层：AggTrade 逐笔成交 + Depth 实时盘口 + MarkPrice。
+// WS 行情层：逐笔成交 + Depth 实时盘口。
+// 注意（2026-12-02 实测）：币安 fstream 的 @aggTrade / @markPrice / @kline 流
+// 在本机和上海机上都收不到任何消息（depth 与 @trade 正常），所以逐笔成交改走
+// @trade（字段与 aggTrade 相同：p/q/m/T），标记价直接用最新成交价。
 // 1m/5m K 线由逐笔成交本地合成；ATR/波动率、CVD、盘口失衡都在这里算。
 // 断线自动重连（指数退避，上限 30 秒），重连后由 engine 用 REST 对账。
 const { Exchange } = require('./exchange');
@@ -21,24 +24,21 @@ class Market {
   }
   start(onTick) {
     const streams = [
-      `${this.symbol}@aggTrade`,
+      `${this.symbol}@trade`,
       `${this.symbol}@depth20@100ms`,
-      `${this.symbol}@markPrice@1s`,
     ];
     const connect = () => {
       this.ws = this.ex.publicWs(streams, (m) => {
         this.lastMsgAt = Date.now();
-        if (m.e === 'aggTrade') {
+        if (m.e === 'trade') {
           const p = Number(m.p), q = Number(m.q);
-          this.price = p;
+          this.price = p; this.markPrice = p; // 标记价流不通，用最新成交价代替
           this.cvd += m.m ? -q : q; // m=true 表示买方是 maker，即主动卖
           this.trades1m.push({ t: m.T, price: p, qty: q });
           this._pushCandle(p, q, m.T);
         } else if (m.e === 'depthUpdate') {
           this.bids = (m.b || []).map(([p, q]) => [Number(p), Number(q)]).filter((x) => x[1] > 0);
           this.asks = (m.a || []).map(([p, q]) => [Number(p), Number(q)]).filter((x) => x[1] > 0);
-        } else if (m.e === 'markPriceUpdate') {
-          this.markPrice = Number(m.p);
         }
         if (onTick) onTick();
       }, () => {
