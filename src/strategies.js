@@ -18,8 +18,8 @@ function breakout(m) {
   if (range > m.atr1m * 1.2 || volRatio < 1.8) return null;
   // 止损距离封顶 1%：ATR 被异常 K 线撑大时（如 BTC ATR 4328）止损会大到开不出单
   const stopPct = Math.min(0.01, Math.max(0.0015, (m.atr1m / m.price) * 1.5));
-  if (last.close > hi) return { side: 'BUY', stopPct, takePct: stopPct * 2, score: Math.min(1, volRatio / 3), reason: `突破 ${hi.toFixed(2)} 放量 ${volRatio.toFixed(1)}x` };
-  if (last.close < lo) return { side: 'SELL', stopPct, takePct: stopPct * 2, score: Math.min(1, volRatio / 3), reason: `跌破 ${lo.toFixed(2)} 放量 ${volRatio.toFixed(1)}x` };
+  if (last.close > hi) return { side: 'BUY', stopPct, takePct: stopPct * 1.5, score: Math.min(1, volRatio / 3), reason: `突破 ${hi.toFixed(2)} 放量 ${volRatio.toFixed(1)}x` };
+  if (last.close < lo) return { side: 'SELL', stopPct, takePct: stopPct * 1.5, score: Math.min(1, volRatio / 3), reason: `跌破 ${lo.toFixed(2)} 放量 ${volRatio.toFixed(1)}x` };
   return null;
 }
 
@@ -34,7 +34,7 @@ function obi(m) {
   const net = recent.reduce((a, t) => a + (t.buyerMaker ? -t.qty : t.qty), 0);
   const total = recent.reduce((a, t) => a + t.qty, 0);
   const flow = total > 0 ? net / total : 0;
-  const stopPct = 0.0012, takePct = 0.0018;
+  const stopPct = 0.0012, takePct = 0.0012; // 收割：止盈与止损 1:1，赚了就跑
   if (imb > 0.35 && flow > 0.15) return { side: 'BUY', stopPct, takePct, score: Math.min(1, (Math.abs(imb) + Math.abs(flow)) / 1), reason: `盘口失衡 +${imb.toFixed(2)} 主动买 ${flow.toFixed(2)}` };
   if (imb < -0.35 && flow < -0.15) return { side: 'SELL', stopPct, takePct, score: Math.min(1, (Math.abs(imb) + Math.abs(flow)) / 1), reason: `盘口失衡 ${imb.toFixed(2)} 主动卖 ${flow.toFixed(2)}` };
   return null;
@@ -52,7 +52,7 @@ function wick(m) {
   const body = Math.abs(c1.close - c1.open);
   const lowerWick = Math.min(c1.open, c1.close) - c1.low;
   const upperWick = c1.high - Math.max(c1.open, c1.close);
-  const stopPct = 0.002, takePct = 0.003;
+  const stopPct = 0.002, takePct = 0.002; // 收割：止盈与止损 1:1，赚了就跑
   // 急跌 + 长下影 = 反抽做多；急拉 + 长上影 = 反抽做空
   if (dev < -(m.atr1m / m.price) * 2 && lowerWick > body * 2 && lowerWick > m.atr1m * 0.8) {
     return { side: 'BUY', stopPct, takePct, score: Math.min(1, Math.abs(dev) / ((m.atr1m / m.price) * 4)), reason: `急跌插针偏离 ${(dev * 100).toFixed(2)}% 长下影` };

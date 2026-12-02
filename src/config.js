@@ -29,13 +29,13 @@ const config = {
   autoSelect: (env.SYMBOL || 'AUTO').toUpperCase() === 'AUTO' || (env.AUTO_SELECT || 'true').toLowerCase() !== 'false',
   symbols: (env.SYMBOLS || 'BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT,XRPUSDT,DOGEUSDT,ADAUSDT,TRXUSDT,AVAXUSDT,SUIUSDT,DOTUSDT,NEARUSDT,UNIUSDT,APTUSDT,AAVEUSDT,1000PEPEUSDT,ARBUSDT').split(',').map((x) => x.trim().toUpperCase()).filter(Boolean),
   strategy: (env.STRATEGY || 'combo').toLowerCase(), // breakout | obi | wick | combo
-  leverage: Math.max(1, Math.min(125, num('LEVERAGE', 10))),
+  leverage: Math.max(1, Math.min(150, num('LEVERAGE', 10))), // 收割模式：50/100/150 倍高杠杆，赚了就跑
   perTradeUsdt: Math.max(1, num('PER_TRADE_USDT', 10)),
   maxLossUsdt: Math.max(0.5, num('MAX_LOSS_USDT', 5)),
   dailyMaxLossUsdt: Math.max(1, num('DAILY_MAX_LOSS_USDT', 20)),
   cooldownLosses: Math.max(1, num('COOLDOWN_LOSSES', 3)),
   cooldownMinutes: Math.max(1, num('COOLDOWN_MINUTES', 15)),
-  trailTriggerPct: num('TRAIL_TRIGGER_PCT', 0.15), // 浮盈达 0.15% 启动追踪止盈
+  trailTriggerPct: num('TRAIL_TRIGGER_PCT', 0.08), // 收割模式：浮盈达 0.08% 就启动追踪止盈，赚了就跑
   trailStepPct: num('TRAIL_STEP_PCT', 0.05),
   port: num('PORT', 8080),
   restBase: 'https://papi.binance.com', // 签名接口：统一账户 Portfolio Margin API

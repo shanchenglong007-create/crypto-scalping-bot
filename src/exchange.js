@@ -117,6 +117,14 @@ class Exchange {
     }
     return { serverTime: t.body.serverTime, equity, positions };
   }
+  // 条件单（止损/止盈）必须走 PAPI 的 conditional 接口，普通 um/order 下 STOP_MARKET 报 -1116
+  async placeConditionalOrder(o) {
+    const p = { symbol: o.symbol || config.symbol, side: o.side, type: o.type, stopPrice: o.stopPrice, closePosition: o.closePosition ? 'true' : 'false', newClientOrderId: o.clientOrderId, recvWindow: 10000 };
+    if (o.quantity) p.quantity = o.quantity;
+    if (this.hedgeMode) p.positionSide = o.positionSide || (o.side === 'BUY' ? 'LONG' : 'SHORT');
+    const { body } = await this._rest('POST', '/papi/v1/um/conditional/order', p, true);
+    return body;
+  }
   async placeOrder(o) {
     // o: {symbol, side, type, quantity, price?, stopPrice?, closePosition?, timeInForce?, reduceOnly?, clientOrderId, positionSide?}
     const p = { symbol: o.symbol || config.symbol, side: o.side, type: o.type, quantity: o.quantity, newClientOrderId: o.clientOrderId, recvWindow: 10000 };

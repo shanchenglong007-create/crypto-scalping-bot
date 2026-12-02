@@ -29,7 +29,7 @@ label{display:block;margin:8px 0}input,select{font-size:16px;padding:6px;width:2
 <div class="card"><h3>参数（改完点保存，重启生效）</h3>
 <label>交易对 <select id="symbol"><option value="AUTO">自动选币（机器人自己挑）</option></select></label>
 <label>短线策略 <select id="strategy"><option value="breakout">波动率突破+放量</option><option value="obi">盘口失衡剥头皮</option><option value="wick">插针清算反抽</option><option value="combo">组合（任一信号）</option></select></label>
-<label>杠杆倍数（强制逐仓） <input id="leverage" type="number" min="1" max="125" value=""></label>
+<label>杠杆倍数 <input id="leverage" type="number" min="1" max="150" value=""></label>
 <label>单笔投入 USDT <input id="perTrade" type="number" min="1" value=""></label>
 <label>单笔最大止损 USDT <input id="maxLoss" type="number" min="0.5" step="0.5" value=""></label>
 <label>单日熔断亏损 USDT <input id="dailyMax" type="number" min="1" value=""></label>
@@ -55,7 +55,7 @@ document.getElementById('log').textContent=(s.log||[]).join('\\n');}
 document.getElementById('start').onclick=async()=>{await api('/api/start','POST');refresh();};
 document.getElementById('pause').onclick=async()=>{await api('/api/pause','POST');refresh();};
 document.getElementById('panic').onclick=async()=>{if(!confirm('确定紧急全平并撤销所有挂单？'))return;await api('/api/panic','POST');refresh();};
-document.getElementById('save').onclick=async()=>{const sv=document.getElementById('symbol').value;const b={autoSelect:sv==='AUTO',symbol:sv,strategy:document.getElementById('strategy').value,leverage:+document.getElementById('leverage').value,perTradeUsdt:+document.getElementById('perTrade').value,maxLossUsdt:+document.getElementById('maxLoss').value,dailyMaxLossUsdt:+document.getElementById('dailyMax').value};const r=await api('/api/config','POST',b);document.getElementById('saveMsg').textContent=r.ok?'已保存，重启生效':'保存失败：'+r.error;};
+document.getElementById('save').onclick=async()=>{const sv=document.getElementById('symbol').value;const b={autoSelect:sv==='AUTO',symbol:sv,strategy:document.getElementById('strategy').value,leverage:+document.getElementById('leverage').value,perTradeUsdt:+document.getElementById('perTrade').value,maxLossUsdt:+document.getElementById('maxLoss').value,dailyMaxLossUsdt:+document.getElementById('dailyMax').value};const r=await api('/api/config','POST',b);document.getElementById('saveMsg').textContent=r.ok?('已保存，立即生效'+(r.needRestart?'（交易对切换需重启）':'')):'保存失败：'+r.error;};
 (async()=>{const s=await api('/api/status');const sel=document.getElementById('symbol');(s.symbols||[]).forEach(x=>{if(![...sel.options].some(o=>o.value===x.symbol)){const o=document.createElement('option');o.value=x.symbol;o.textContent=x.symbol;sel.appendChild(o);}});sel.value=s.autoSelect?'AUTO':s.symbol;document.getElementById('strategy').value=s.strategy;document.getElementById('leverage').value=s.leverage;document.getElementById('perTrade').value=s.perTradeUsdt;document.getElementById('maxLoss').value=s.maxLossUsdt;document.getElementById('dailyMax').value=s.dailyMaxLossUsdt;refresh();setInterval(refresh,2000);})();
 </script></body></html>`;
 
@@ -77,7 +77,7 @@ function startServer(engine) {
     if (req.method === 'POST' && url.pathname === '/api/config') {
       let body = '';
       req.on('data', (c) => { body += c; });
-      req.on('end', () => {
+      req.on('end', async () => {
         try {
           const b = JSON.parse(body);
           // autoSelect 单独控制：只传 symbol 时不改自动/手动模式，只改手动备用币
@@ -86,13 +86,16 @@ function startServer(engine) {
             autoSelect,
             symbol: autoSelect ? 'AUTO' : String(b.symbol || config.symbol).toUpperCase(),
             strategy: ['breakout', 'obi', 'wick', 'combo'].includes(b.strategy) ? b.strategy : config.strategy,
-            leverage: Math.max(1, Math.min(125, Number(b.leverage) || config.leverage)),
+            leverage: Math.max(1, Math.min(150, Number(b.leverage) || config.leverage)),
             perTradeUsdt: Math.max(1, Number(b.perTradeUsdt) || config.perTradeUsdt),
             maxLossUsdt: Math.max(0.5, Number(b.maxLossUsdt) || config.maxLossUsdt),
             dailyMaxLossUsdt: Math.max(1, Number(b.dailyMaxLossUsdt) || config.dailyMaxLossUsdt),
           };
           fs.writeFileSync(path.join(__dirname, '..', 'config.json'), JSON.stringify(cfg, null, 2));
-          send(200, { ok: true, saved: cfg });
+          // 立即生效（交易对切换除外，要重启才生效）
+          if (engine.applyConfig) await engine.applyConfig(cfg).catch(() => {});
+          const needRestart = (cfg.symbol === 'AUTO') !== !!config.autoSelect || (!cfg.autoSelect && cfg.symbol !== config.symbol);
+          send(200, { ok: true, saved: cfg, liveApplied: true, needRestart });
         } catch (e) { send(400, { ok: false, error: e.message }); }
       });
       return;
