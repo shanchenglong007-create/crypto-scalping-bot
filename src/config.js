@@ -34,7 +34,8 @@ const config = {
   trailTriggerPct: num('TRAIL_TRIGGER_PCT', 0.15), // 浮盈达 0.15% 启动追踪止盈
   trailStepPct: num('TRAIL_STEP_PCT', 0.05),
   port: num('PORT', 8080),
-  restBase: 'https://fapi.binance.com',
+  restBase: 'https://papi.binance.com', // 签名接口：统一账户 Portfolio Margin API
+  publicBase: 'https://fapi.binance.com', // 公开接口：合约规格/时间，走 FAPI 公开端点，不用 Key
   wsBase: 'wss://fstream.binance.com',
 };
 

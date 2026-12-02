@@ -92,3 +92,13 @@ API 权限建议：只开合约交易，不开提现、不开划转，IP 白名�
 - 只支持 Binance USDT 永续单交易对、单仓；不支持多币同时跑（多币请多开进程、不同端口与不同 Key）。
 - 追踪止盈通过撤单重提实现，极端行情下可能滑点；服务端止损单是最后一道防线。
 - 本程序不在中国大陆 IP 上保证可用，Binance 可能按地区限制服务（`Service unavailable from a restricted location` 时换出口 IP）。
+
+## 统一账户说明（2026-12-02 实测）
+
+本机器人走 Binance 统一账户 Portfolio Margin API（`papi.binance.com`，UM 合约接口），
+不用 FAPI。原因是：这把 Key 开了“统一账户交易”，按币安官方 FAQ，开通统一账户
+（Portfolio Margin）后，旧 Key 无法再开 FAPI 的 Enable Futures 权限，调
+`/fapi/v2/account` 返回 401 -2015；但同一把 Key 调 `/papi/v1/account` 返回 200，
+权益、持仓、杠杆、下单接口均通。注意：统一账户是组合保证金（全仓模式），没有逐仓
+切换，风控靠按止损距离算张数、服务端止损止盈、单日熔断兜底；同一账户上的其他持仓
+（如趋势组合的 SOL/BNB/DOGE）与本机器人共用保证金。
