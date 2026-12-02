@@ -30,7 +30,7 @@ const config = {
   symbols: (env.SYMBOLS || 'BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT,XRPUSDT,DOGEUSDT,ADAUSDT,TRXUSDT,AVAXUSDT,SUIUSDT,DOTUSDT,NEARUSDT,UNIUSDT,APTUSDT,AAVEUSDT,1000PEPEUSDT,ARBUSDT').split(',').map((x) => x.trim().toUpperCase()).filter(Boolean),
   strategy: (env.STRATEGY || 'combo').toLowerCase(), // breakout | obi | wick | combo
   leverage: Math.max(1, Math.min(150, num('LEVERAGE', 10))), // 收割模式：50/100/150 倍高杠杆，赚了就跑
-  perTradeUsdt: Math.max(1, num('PER_TRADE_USDT', 10)),
+  perTradeUsdt: Math.max(1, num('PER_TRADE_USDT', 5)), // 单笔 5U：46U 账户约能并行 8 单（原来 10U 只能 4 单）
   maxLossUsdt: Math.max(0.5, num('MAX_LOSS_USDT', 5)),
   dailyMaxLossUsdt: Math.max(1, num('DAILY_MAX_LOSS_USDT', 20)),
   maxConcurrent: Math.max(1, Math.min(17, num('MAX_CONCURRENT', 8))), // 多仓并行上限：同时最多持几个币的仓，余额是硬上限

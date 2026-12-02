@@ -7,8 +7,23 @@
 // 每单成交后立刻提交交易所服务端 STOP_MARKET 止损单与 TAKE_PROFIT_MARKET 止盈单
 // （Algo 接口），本地断网/崩溃后交易所仍会执行。浮盈达标后把止损提到保本以上，
 // 追踪只撤该单的止损 Algo 单，止盈单不动。
+const fs = require('fs');
+const path = require('path');
 const { config } = require('./config');
 const { evaluate } = require('./strategies');
+
+// 运行状态持久化：点开始后写入 state.json，重启/部署后自动恢复上次状态，
+// 不用再点开始；点暂停或紧急全平后写入停，重启后保持停。
+const STATE_PATH = path.join(__dirname, '..', 'state.json');
+function loadRunningState() {
+  try {
+    const j = JSON.parse(fs.readFileSync(STATE_PATH, 'utf8'));
+    return !!j.running;
+  } catch { return false; }
+}
+function saveRunningState(running) {
+  try { fs.writeFileSync(STATE_PATH, JSON.stringify({ running: !!running, updatedAt: new Date().toISOString() })); } catch {}
+}
 
 class Engine {
   constructor(exchange, markets, risk) {
@@ -94,7 +109,7 @@ class Engine {
   }
   async start() {
     if (this.running) return;
-    this.running = true; this.pauseNew = false;
+    this.running = true; this.pauseNew = false; saveRunningState(true);
     this.note('开始全自动实盘：' + (config.autoSelect ? '自动选币（扫 ' + config.symbols.length + ' 个币）' : '手动 ' + config.symbol) + ' 策略=' + config.strategy + ' 杠杆=' + config.leverage + 'x 多仓并行（单笔 ' + config.perTradeUsdt + 'U，可用余额≥' + config.perTradeUsdt + 'U 就开，最多 ' + config.maxConcurrent + ' 个仓）统一账户');
   }
   async applyConfig(cfg) {
@@ -110,11 +125,11 @@ class Engine {
     }
     this.note(`参数已即时生效：策略=${cfg.strategy} 杠杆=${cfg.leverage}x 单笔=${cfg.perTradeUsdt}U 单笔止损=${cfg.maxLossUsdt}U 熔断=${cfg.dailyMaxLossUsdt}U`);
   }
-  pause() { this.pauseNew = true; this.note('暂停开新单，继续托管现有持仓'); }
-  resumeNew() { this.pauseNew = false; this.note('恢复开新单'); }
+  pause() { this.pauseNew = true; saveRunningState(false); this.note('暂停开新单，继续托管现有持仓'); }
+  resumeNew() { this.pauseNew = false; if (!this.running) { this.running = true; saveRunningState(true); } this.note('恢复开新单'); }
   async emergencyClose() {
     // 一键核：撤全部挂单 + 市价全平机器人仓，1 秒清仓保命
-    this.running = false; this.pauseNew = true;
+    this.running = false; this.pauseNew = true; saveRunningState(false);
     this.note('紧急全平：撤销挂单并市价平仓');
     try { await this.ex.cancelAll(); } catch (e) { this.note('撤单失败：' + e.message); }
     await this.sync();
@@ -333,4 +348,4 @@ class Engine {
   }
 }
 
-module.exports = { Engine };
+module.exports = { Engine, loadRunningState, saveRunningState };

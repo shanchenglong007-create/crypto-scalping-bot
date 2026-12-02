@@ -2,14 +2,15 @@
 // 入口：启动即自检，缺 Key 或自检失败只报错退出，绝不交易。
 // 流程：读配置 -> 拉合约规格 -> 自检（连通/Key/权益/逐仓/杠杆/当日盈亏）
 //      -> 订阅 WS 行情 -> 用户数据流 -> 每 500ms 引擎 tick -> 开本地控盘面板。
-// 默认不自动交易：必须在面板点“开始全自动实盘”才运行。
+// 运行状态持久化：上次点过开始，重启/部署后自动恢复交易，不用再点开始；
+// 上次是暂停/紧急全平，重启后保持停。
 const fs = require('fs');
 const path = require('path');
 const { config } = require('./config');
 const { Exchange } = require('./exchange');
 const { Market } = require('./market');
 const { Risk } = require('./risk');
-const { Engine } = require('./engine');
+const { Engine, loadRunningState } = require('./engine');
 const { startServer } = require('./server');
 
 async function main() {
@@ -105,7 +106,8 @@ async function main() {
   }
   engine.equity = check.equity;
   console.log(`自检通过：服务器延迟 ${check.latencyMs}ms 账户权益 ${check.equity.toFixed(2)} USDT 现有持仓 ${check.positions.length} 个（杠杆 ${config.leverage}x，统一账户组合保证金）`);
-  if (check.positions.length > 0) {
+  const savedRunning = loadRunningState();
+  if (check.positions.length > 0 && !savedRunning) {
     console.log('警告：账户已有持仓，引擎将先对账托管，暂停开新单直到你点开始并确认。');
     engine.pauseNew = true;
   }
@@ -128,6 +130,11 @@ async function main() {
   });
   await engine.sync();
   startServer(engine);
+  // 上次是运行状态就自动恢复，不用再点开始；熔断中则不恢复
+  if (savedRunning && !risk.circuitBroken) {
+    await engine.start();
+    console.log('已按上次状态自动恢复全自动实盘（重启后不用再点开始）。');
+  }
   setInterval(() => { engine.tick().catch((e) => engine.note('tick 失败：' + e.message)); }, 500);
   setInterval(() => { engine.sync().catch(() => {}); }, 10000);
   console.log('已就绪：打开 http://127.0.0.1:' + config.port + ' 点“开始全自动实盘”才交易。');
